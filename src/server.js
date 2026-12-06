@@ -44,7 +44,31 @@ function go(res,path){res.writeHead(303,{Location:path});res.end()}
 async function body(req,maxBytes=16384){let text='';for await(const part of req){text+=part;if(Buffer.byteLength(text)>maxBytes)throw new Error('Request too large.')}return JSON.parse(text||'{}')}
 async function tokenRequest(params){const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams(params),signal:AbortSignal.timeout(20000)});if(!response.ok)throw new Error('Google sign-in expired or could not be completed. Connect again.');return response.json()}
 async function access(s){if(!s?.tokens)throw Object.assign(new Error('Connect Google Drive first.'),{status:401});if(s.tokens.expires<Date.now()+60000){if(!s.tokens.refresh_token)throw Object.assign(new Error('Reconnect Google Drive to continue.'),{status:401});const next=await tokenRequest({client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,grant_type:'refresh_token',refresh_token:s.tokens.refresh_token});s.tokens={...s.tokens,...next,expires:Date.now()+next.expires_in*1000};await saveSession(s)}return s.tokens.access_token}
-async function google(s,path,params={}){const url=new URL(`https://www.googleapis.com/drive/v3/${path}`);url.search=new URLSearchParams(params);const response=await fetch(url,{headers:{Authorization:`Bearer ${await access(s)}`},signal:AbortSignal.timeout(30000)});if(!response.ok){const status=response.status;throw Object.assign(new Error(status===403?'Google Drive denied access. Check folder permissions and download restrictions.':status===404?'That folder or photo is unavailable. Check the link and your Google account.':'Google Drive request failed. Please try again.'),{status:[401,403,404].includes(status)?status:502})}return response.json()}
+async function google(s,path,params={},signal){const url=new URL(`https://www.googleapis.com/drive/v3/${path}`);url.search=new URLSearchParams(params);const timeout=AbortSignal.timeout(30000);const response=await fetch(url,{headers:{Authorization:`Bearer ${await access(s)}`},signal:signal?AbortSignal.any([signal,timeout]):timeout});if(!response.ok){const status=response.status;throw Object.assign(new Error(status===403?'Google Drive denied access. Check folder permissions and download restrictions.':status===404?'That folder or photo is unavailable. Check the link and your Google account.':'Google Drive request failed. Please try again.'),{status:[401,403,404].includes(status)?status:502})}return response.json()}
+async function streamWorkspace(res,load) {
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  function send(message) {
+    if (controller.signal.aborted) return;
+    if (!res.headersSent) res.writeHead(200, {
+      'Content-Type':'application/x-ndjson; charset=utf-8',
+      'Cache-Control':'private, no-store, no-transform'
+    });
+    res.write(JSON.stringify(message) + '\n');
+  }
+  try {
+    const workspace = await load(controller.signal,photos => send({type:'preview',photos}));
+    if (controller.signal.aborted) return;
+    send({type:'complete',workspace});
+    res.end();
+  } catch(error) {
+    if (controller.signal.aborted) return;
+    if (!res.headersSent) throw error;
+    send({type:'error',message:error.message || 'Unable to load this workspace.'});
+    res.end();
+  }
+}
+
 const inlinePhotoTypes=new Set(['image/jpeg','image/png','image/webp','image/gif','image/avif']);
 const maxInlinePhoto=4_000_000;
 const maxResizeSource=25_000_000;
@@ -180,7 +204,13 @@ export async function handler(req,res){
         const photo = await service.photo(id,photoId);
         return await sendPhoto(s,res,photoId,kind,photo);
       }
-      if(!photoId && req.method === 'GET') return json(res,200,await service.view(id));
+      if(!photoId && req.method === 'GET') {
+        if (req.headers.accept?.includes('application/x-ndjson')) {
+          return await streamWorkspace(res,(signal,onPreview) =>
+            workspaceService(storage(),s,(p,q) => google(s,p,q,signal)).view(id,onPreview));
+        }
+        return json(res,200,await service.view(id));
+      }
       if(!photoId && req.method === 'POST') return json(res,200,await service.change(id,await body(req)));
       return json(res,405,{error:'Method not allowed.'});
     }

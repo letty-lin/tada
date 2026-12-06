@@ -2,7 +2,7 @@ import {getSourceViews,normalizeTags,sortGalleryPhotos} from './library.js';
 import {icon,hydrateIcons,folderNavIcon} from './icons.js';
 import {createPhotoControls} from './photo-controls.js';
 
-export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
+export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
   const chooser = get('#workspace-switcher');
   const section = get('#team-page');
@@ -10,6 +10,8 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
   const settingsButton = get('#settings');
   const openingStatus = get('#workspace-opening');
   let workspace = null;
+  let pendingWorkspace = null;
+  let teams = [];
   let opening = 0;
   let refreshing = 0;
   let view = 'photos';
@@ -25,7 +27,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     onSearch:value => {
       search = value;
       visibleLimit = 48;
-      if (!section.hidden && controls.element.isConnected) renderGalleryResults();
+      if (!pendingWorkspace && !section.hidden && controls.element.isConnected) renderGalleryResults();
     },
     onTag:toggleTag,
     onClearTags:() => {activeTags.clear(); updateTagFilter();},
@@ -55,13 +57,25 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     };
   }
 
-  async function openWorkspace(id) {
+  async function openWorkspace(id,summary) {
     const request = ++opening;
-    openingStatus.hidden = false;
+    pendingWorkspace?.controller.abort();
+    const pending = summary && !isDemo() ? {...summary,photos:[],controller:new AbortController()} : null;
+    pendingWorkspace = pending;
+    openingStatus.hidden = Boolean(pending);
     openingStatus.textContent = 'Opening team workspace…';
+    if (pending) {
+      render();
+      get('main').scrollTop = 0;
+    }
     try {
-      const next = await apiWorkspace(id);
+      const next = pending ? await loadWorkspace(id,pending.controller.signal,photos => {
+        if (request !== opening) return;
+        pending.photos = photos;
+        renderPendingPhotos(pending);
+      }) : await apiWorkspace(id);
       if(request !== opening) return;
+      pendingWorkspace = null;
       workspace = next;
       view = 'photos';
       visibleLimit = 48;
@@ -73,14 +87,21 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
       render();
       return true;
     } catch(error) {
-      if (request === opening) throw error;
+      if (request === opening) {
+        pendingWorkspace = null;
+        if (pending) {
+          if (workspace) render();
+          else renderPersonal();
+        }
+        throw error;
+      }
     } finally {
       if (request === opening) openingStatus.hidden = true;
     }
   }
 
   async function refreshWorkspace(id = workspace.id) {
-    if (!openingStatus.hidden) return;
+    if (pendingWorkspace || !openingStatus.hidden) return;
     const currentOpening = opening;
     const request = ++refreshing;
     const next = await apiWorkspace(id);
@@ -107,13 +128,14 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     if(!menu.hidden) return closeMenu(true);
     chooser.disabled = true;
     try {
-      const teams = await apiWorkspace();
+      teams = await apiWorkspace();
+      const selectedId = (pendingWorkspace || workspace)?.id;
       const option = (id,label,subtitle,selected) =>
         `<button type="button" data-destination="${esc(id)}" ${selected ? 'aria-current="true"' : ''}>
           <span><strong>${esc(label)}</strong><small>${esc(subtitle)}</small></span>${selected ? icon('check') : ''}
         </button>`;
-      menu.innerHTML = option('personal','Personal library','Only you',!workspace) +
-        teams.filter(team => !team.archived).map(team => option(team.id,team.name,roleLabel(team.role),workspace?.id === team.id)).join('') +
+      menu.innerHTML = option('personal','Personal library','Only you',!selectedId) +
+        teams.filter(team => !team.archived).map(team => option(team.id,team.name,roleLabel(team.role),selectedId === team.id)).join('') +
         '<button type="button" class="workspace-menu-create" data-destination="create">Create team workspace</button>' +
         teams.filter(team => team.archived).map(team => option('restore:'+team.id,team.name,'Archived · Restore workspace',false)).join('');
       menu.hidden = false;
@@ -134,12 +156,14 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     if(destination === 'personal') {
       opening++;
       openingStatus.hidden = true;
+      pendingWorkspace?.controller.abort();
+      pendingWorkspace = null;
       workspace = null;
       renderPersonal();
       return;
     }
     if(destination.startsWith('restore:')) return restoreWorkspace(destination.slice('restore:'.length));
-    try {await openWorkspace(destination);}
+    try {await openWorkspace(destination,teams.find(team => team.id === destination));}
     catch(error) {toast(error.message);}
   };
   menu.onkeydown = event => {
@@ -181,10 +205,13 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
   const isAdmin = () => workspace.role === 'admin';
   const destination = () => `Save to ${workspace.name} · Team members`;
   const navButton = (id,label,iconName,count,folder) => `<button type="button" class="nav-item ${folder?.child ? 'child-folder' : ''} ${view === id ? 'active' : ''}" data-team-view="${esc(id)}" ${folder?.children?.length ? `data-team-toggle="${esc(folder.id)}" aria-expanded="${!collapsed.has(folder.id)}"` : ''} ${view === id ? 'aria-current="page"' : ''}><span ${iconName === 'collection' ? 'class="collection-nav-icon"' : ''}>${folder ? folderNavIcon(Boolean(folder.children?.length),collapsed.has(folder.id)) : icon(iconName)}</span><span class="nav-text">${esc(label)}</span>${count === undefined ? '' : `<b>${count}</b>`}</button>`;
-  const media = (id,kind) => isDemo() ? '/placeholder.svg' : `/api/workspaces/${encodeURIComponent(workspace.id)}/files/${encodeURIComponent(id)}/${kind}`;
+  const media = (id,kind,workspaceId=workspace.id) => isDemo() ? '/placeholder.svg' : `/api/workspaces/${encodeURIComponent(workspaceId)}/files/${encodeURIComponent(id)}/${kind}`;
+  const pageHeading = (team,title) => `<section class="page-heading"><div><div class="eyebrow">TEAM WORKSPACE</div><h1>${esc(title)}</h1>
+    <p>${esc(team.name)} · ${esc(roleLabel(team.role))}</p></div></section>`;
 
   function render() {
-    const active = Boolean(workspace);
+    const current = pendingWorkspace || workspace;
+    const active = Boolean(current);
     get('.sidebar-scroll:not(#team-nav)').hidden = active;
     sidebar.hidden = !active;
     section.hidden = !active;
@@ -194,15 +221,20 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     get('#team-context').textContent = active ? 'Team workspace' : 'Personal library';
     const demoButton = get('#start-workspace-demo');
     if(isDemo()) demoButton.hidden = active;
-    get('#workspace-title').textContent = workspace?.name || 'Personal library';
-    get('#workspace-subtitle').textContent = active ? roleLabel(workspace.role) : 'Only you';
-    get('#workspace-initial').textContent = active ? workspace.name.slice(0,1).toUpperCase() : 'P';
+    get('#workspace-title').textContent = current?.name || 'Personal library';
+    get('#workspace-subtitle').textContent = active ? roleLabel(current.role) : 'Only you';
+    get('#workspace-initial').textContent = active ? current.name.slice(0,1).toUpperCase() : 'P';
+    settingsButton.disabled = Boolean(pendingWorkspace);
     if(!active) return false;
 
     get('#library-page').hidden = true;
     get('#settings-page').hidden = true;
     get('#selection-bar').hidden = true;
     get('#save-status').hidden = true;
+    if (pendingWorkspace) {
+      renderPendingWorkspace(pendingWorkspace);
+      return true;
+    }
     const source = getSourceViews(workspace.sources).find(item => 'folder:' + item.id === view);
     const collection = workspace.collections.find(item => 'collection:' + item.id === view);
     settingsButton.classList.toggle('active',view === 'settings');
@@ -218,9 +250,10 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
 
     const isSettings = view === 'settings';
     const searchInputFocused = document.activeElement === controls.search.input;
-    section.innerHTML = `${isDemo() ? '<p class="team-demo-note">Demo · Sample data. Changes reset when you reload the page.</p>' : ''}<section class="page-heading"><div><div class="eyebrow">TEAM WORKSPACE</div><h1>${esc(title)}</h1>
-      <p>${esc(workspace.name)} · ${esc(roleLabel(workspace.role))}</p></div></section>
-      ${isSettings ? settingsMarkup() : galleryMarkup(title)}`;
+    const unavailable=workspace.unavailableSources;
+    const hiddenCount=Array.isArray(unavailable) ? unavailable.length : unavailable;
+    section.innerHTML = `${isDemo() ? '<p class="team-demo-note">Demo · Sample data. Changes reset when you reload the page.</p>' : ''}${pageHeading(workspace,title)}
+      ${isSettings ? settingsMarkup() : galleryMarkup(title,hiddenCount)}`;
     if (!isSettings) {
       get('#team-photo-controls').append(controls.element);
       const tags = workspaceTags();
@@ -232,6 +265,32 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     hydrateIcons(section);
     hydrateIcons(sidebar);
     return true;
+  }
+
+  function renderPendingWorkspace(pending) {
+    get('#breadcrumb').textContent = `${pending.name} / All photos`;
+    sidebar.innerHTML = `<div class="section-label">LIBRARY</div><div class="nav-item active" aria-current="page">${icon('grid')} All photos</div>`;
+    settingsButton.classList.remove('active');
+    section.innerHTML = pageHeading(pending,'All photos') + galleryMarkup('All photos');
+    const pendingControls = controls.element.cloneNode(true);
+    pendingControls.inert = true;
+    pendingControls.classList.add('team-loading-controls');
+    pendingControls.querySelector('#team-search').value = '';
+    pendingControls.querySelector('.photo-search-clear').hidden = true;
+    pendingControls.querySelector('#team-tag-filter-count').textContent = '';
+    pendingControls.querySelector('#team-filter-panel').hidden = true;
+    pendingControls.querySelector('#team-sort-menu').hidden = true;
+    get('#team-photo-controls').append(pendingControls);
+    hydrateIcons(section);
+    renderPendingPhotos(pending);
+  }
+
+  function renderPendingPhotos(pending) {
+    const photos = sortGalleryPhotos([...pending.photos],sort,photo => photo.name);
+    get('#team-photo-count').textContent = photos.length ? 'Loading more photos…' : 'Loading photos…';
+    const cards = photos.length ? photos.map(photo => photoCard(photo,pending.id,true)).join('')
+      : '<div class="photo-card" aria-hidden="true"><div class="photo-frame team-loading-photo"></div><div class="photo-info"></div></div>'.repeat(6);
+    get('#team-gallery-results').innerHTML = `<div class="gallery${compact ? ' compact' : ''}">${cards}</div>`;
   }
 
   function galleryPhotos() {
@@ -260,22 +319,28 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     updateTagFilter();
   }
 
-  function galleryMarkup(title) {
-    const hiddenCount = Array.isArray(workspace.unavailableSources) ? workspace.unavailableSources.length : workspace.unavailableSources;
+  function galleryMarkup(title,hiddenCount=0) {
     return `<section class="library-section"><div class="library-heading"><div><h2>${esc(title)}</h2><span class="photo-result-count" id="team-photo-count" role="status"></span></div><div class="library-actions"><span class="live-dot"></span><span>Google Drive</span></div></div>
       <div id="team-photo-controls"></div>
       ${hiddenCount ? '<p class="settings-note">Some folders are unavailable to your Google account. Ask for access in Drive.</p>' : ''}
       <div id="team-gallery-results"></div></section>`;
   }
 
+  function photoCard(photo,workspaceId,loadingPreview=false) {
+    const src = media(photo.id,'thumbnail',workspaceId);
+    const thumbnail = `<img src="${src}" alt="${loadingPreview ? esc(photo.name) : ''}" loading="${loadingPreview ? 'eager' : 'lazy'}">`;
+    const frame = loadingPreview ? `<div class="photo-frame team-loading-photo">${thumbnail}</div>`
+      : `<button type="button" class="photo-frame team-photo" data-team-photo="${esc(photo.id)}" aria-label="Open ${esc(photo.name)}">${thumbnail}</button>`;
+    return `<article class="photo-card">${frame}
+      <div class="photo-info"><div class="photo-title-row"><strong>${esc(photo.name)}</strong></div><div class="photo-tags">${photo.tags.map(tag => `<span class="tag">${esc(tag)}</span>`).join('')}</div></div>
+      </article>`;
+  }
+
   function renderGalleryResults() {
     const photos = galleryPhotos();
     get('#team-photo-count').textContent = `${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}`;
     const emptyTitle = search ? `No photos match “${esc(search)}”` : activeTags.size ? 'No photos match the selected tags' : 'No photos here yet';
-    get('#team-gallery-results').innerHTML = `<div class="gallery${compact ? ' compact' : ''}">${photos.slice(0,visibleLimit).map(photo => `<article class="photo-card">
-        <button type="button" class="photo-frame team-photo" data-team-photo="${esc(photo.id)}" aria-label="Open ${esc(photo.name)}"><img src="${media(photo.id,'thumbnail')}" alt="" loading="lazy"></button>
-        <div class="photo-info"><div class="photo-title-row"><strong>${esc(photo.name)}</strong></div><div class="photo-tags">${photo.tags.map(tag => `<span class="tag">${esc(tag)}</span>`).join('')}</div></div>
-        </article>`).join('')}</div>
+    get('#team-gallery-results').innerHTML = `<div class="gallery${compact ? ' compact' : ''}">${photos.slice(0,visibleLimit).map(photo => photoCard(photo,workspace.id)).join('')}</div>
       ${photos.length > visibleLimit ? '<button type="button" data-team-action="more" class="filter-button">Load more photos</button>' : ''}
       ${photos.length ? '' : `<div class="empty"><h3>${emptyTitle}</h3>${search || activeTags.size ? '<p>Try a different filename or tag.</p>' : ''}</div>`}`;
   }

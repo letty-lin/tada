@@ -2,6 +2,8 @@ import sharp from 'sharp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable,Writable} from 'node:stream';
+import http from 'node:http';
+import {once} from 'node:events';
 process.env.LIBRARY_DB_PATH=':memory:';process.env.GOOGLE_CLIENT_ID='test-client';process.env.GOOGLE_CLIENT_SECRET='test-secret';
 const {handler}=await import('../src/server.js');
 async function request(url,headers={},method='GET',payload=''){const req=Readable.from(payload?[payload]:[]);req.url=url;req.method=method;req.headers=headers;let body='';const res=new Writable({write(part,enc,done){body+=part;done()}});res.headers={};res.setHeader=(k,v)=>res.headers[k.toLowerCase()]=v;res.writeHead=(s,h={})=>{res.statusCode=s;Object.entries(h).forEach(([k,v])=>res.setHeader(k,v))};await handler(req,res);return{status:res.statusCode,headers:res.headers,body}}
@@ -110,6 +112,8 @@ test('team workspaces share edits without granting Drive access or changing pers
   outsider:new Set([folderA,folderB])
  };
  let refreshed=false;
+ let streamedPhotos=[];
+ let childPage;
  const image=(id,parent)=>({
   id,name:id+'.jpg',parents:[parent],mimeType:'image/jpeg',
   ...(id===photoA ? {thumbnailLink:'https://lh3.googleusercontent.com/'+id} : {}),
@@ -128,10 +132,11 @@ test('team workspaces share edits without granting Drive access or changing pers
   const allowed=driveAccess[account];
   if([folderA,folderB].includes(id)&&allowed.has(id))return Response.json({id,name:id,mimeType:folderMime});
   if(id===childFolder&&allowed.has(folderA))return Response.json({id,name:'Nested',mimeType:folderMime,parents:[folderA]});
-  const files=[image(photoA,folderA),image(photoB,folderB),...(refreshed?[image(newPhoto,folderA),image(largePhoto,childFolder)]:[])];
+  const files=[image(photoA,folderA),image(photoB,folderB),...streamedPhotos,...(refreshed?[image(newPhoto,folderA),image(largePhoto,childFolder)]:[])];
   if(id==='files'){
    const parent=url.searchParams.get('q').match(/^'([^']+)' in parents/)?.[1];
    if(allowed.has(parent)||parent===childFolder&&allowed.has(folderA)){
+    if (parent===childFolder && childPage) await childPage;
     const found=files.filter(file=>file.parents[0]===parent);
     if(parent===folderA)found.push({id:childFolder,name:'Nested',mimeType:folderMime});
     return Response.json({files:found});
@@ -214,6 +219,44 @@ test('team workspaces share edits without granting Drive access or changing pers
   assert.ok(team.photos.some(photo=>photo.id===newPhoto));
   assert.deepEqual(team.sources.find(source=>source.id===folderA).children.map(({name,ids})=>({name,ids})),[{name:'Nested',ids:[largePhoto]}]);
   assert.equal(team.photos.find(photo=>photo.id===largePhoto).sourceFolderId,childFolder);
+  streamedPhotos=Array.from({length:12},(_,index)=>image(`stream-photo-${index}`,folderA));
+  let releaseChild;
+  childPage=new Promise(resolve=>{releaseChild=resolve;});
+  const server=http.createServer(handler).listen(0,'127.0.0.1');
+  try {
+   await once(server,'listening');
+   const url=`http://127.0.0.1:${server.address().port}${path}`;
+   const accept='application/x-ndjson';
+   const response=await original(url,{headers:{cookie:viewer,accept},signal:AbortSignal.timeout(4000)});
+   assert.match(response.headers.get('content-type'),/application\/x-ndjson/);
+   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+   let first='';
+   while (!first.includes('\n')) {
+    const chunk=await reader.read();
+    assert.equal(chunk.done,false);
+    first+=chunk.value;
+   }
+   const sample=JSON.parse(first.trim());
+   assert.equal(sample.type,'preview');
+   assert.equal(sample.photos.length,10);
+   assert.doesNotMatch(JSON.stringify(sample),/Restricted|shared-photo-bb|shared-folder-b/);
+   releaseChild();
+   let remainder='';
+   for (let chunk=await reader.read(); !chunk.done; chunk=await reader.read()) remainder+=chunk.value;
+   const complete=JSON.parse(remainder);
+   assert.equal(complete.type,'complete');
+   assert.deepEqual(complete.workspace,(await view(viewer)).data);
+   assert.equal(complete.workspace.photos.length,15);
+   const denied=await original(url,{headers:{cookie:outsider,accept}});
+   assert.equal(denied.status,404);
+   assert.doesNotMatch(await denied.text(),/stream-photo/);
+  } finally {
+   releaseChild();
+   server.closeAllConnections();
+   await new Promise(resolve=>server.close(resolve));
+   childPage=null;
+   streamedPhotos=[];
+  }
   driveAccess.editor.delete(folderA);
   assert.equal((await apply(editor,{action:'edit-photo',photoId:photoA,tag:'Blocked',tagOperation:'add'})).status,404);
   assert.equal((await apply(owner,{action:'set-member',email:'viewer@example.com',role:'remove'})).status,200);

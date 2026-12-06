@@ -121,3 +121,6 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 .photo-controls{position:relative}
 #team-gallery-results{margin-top:16px}
 .workspace-opening{margin:-16px 0 14px;padding:0 12px;color:var(--green);font-size:12px}
+.team-loading-photo{cursor:default}
+.team-loading-photo:hover>img{transform:none}
+.team-loading-controls{opacity:.65}

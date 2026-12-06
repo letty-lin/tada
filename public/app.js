@@ -148,6 +148,7 @@ document.addEventListener('error',e=>{if(e.target instanceof HTMLImageElement&&!
 let workspaceDemo;
 const teamUI = createWorkspaceUI({
  api:(...args)=>workspaceDemo ? workspaceDemo.api(...args) : api(...args),
+ loadWorkspace,
  isDemo:()=>Boolean(workspaceDemo),esc,modal,closeModal,toast,renderPersonal:()=>navigate()
 });
 $('#start-workspace-demo').onclick=async()=>{
@@ -157,7 +158,29 @@ $('#start-workspace-demo').onclick=async()=>{
 };
 render();
 
-async function api(path,options={}) {const response=await fetch(path,{...options,headers:{'Content-Type':'application/json',...(driveStatus.accountId?{'X-TADA-Account':driveStatus.accountId}:{}),...options.headers}});const data=await response.json();if(!response.ok)throw new Error(data.error||'Request failed.');return data}
+function apiResponse(path,options={}) {return fetch(path,{...options,headers:{'Content-Type':'application/json',...(driveStatus.accountId?{'X-TADA-Account':driveStatus.accountId}:{}),...options.headers}})}
+async function api(path,options) {const response=await apiResponse(path,options);const data=await response.json();if(!response.ok)throw new Error(data.error||'Request failed.');return data}
+async function loadWorkspace(id,signal,onPreview) {
+ const response=await apiResponse(`/api/workspaces/${encodeURIComponent(id)}`,{signal,headers:{Accept:'application/x-ndjson'}});
+ if(!response.ok || !response.headers.get('content-type')?.startsWith('application/x-ndjson')){
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||'Unable to load this workspace.');
+  return data;
+ }
+ let buffered='';
+ for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+  buffered+=chunk;
+  const lines=buffered.split('\n');
+  buffered=lines.pop();
+  for(const line of lines){
+   const message=JSON.parse(line);
+   if(message.type==='preview')onPreview(message.photos);
+   if(message.type==='complete')return message.workspace;
+   if(message.type==='error')throw new Error(message.message);
+  }
+ }
+ throw new Error('Workspace loading was interrupted. Select it again to retry.');
+}
 function realConnectionsMarkup(){return `<section class="settings-content"><div class="source-intro"><div><h2>Google Drive</h2><p class="settings-note">Keep your folder structure. Curate your next post here.</p></div><span class="source-demo-badge">READ ONLY</span></div><div class="connection-account"><div class="connection-identity"><span class="drive-mark">${icon('drive',28)}</span><div><strong>${driveStatus.connected?esc(driveStatus.email):'Connect your photo library'}</strong><p>${driveStatus.connected?'Connected · Originals stay in Google Drive':driveStatus.configured?'Choose your Google account to get started.':'Google connection needs setup before sign-in.'}</p></div></div><div class="connection-actions">${driveStatus.connected?`<button class="primary" id="add-drive-source">${icon('plus',17)} Add folder</button><button id="disconnect-drive">${icon('logout',16)} Disconnect</button>`:driveStatus.configured?'<a class="primary" href="/auth/google">Connect Google Drive ↗</a>':'<span class="setup-badge">SETUP NEEDED</span>'}</div></div>${!driveStatus.configured?'<div class="setup-card"><h3>Google Drive setup</h3><p>The connection is built and ready for your Google app credentials. Follow the setup guide in the project to enable sign-in.</p><p>Your photos remain private. TADA requests read-only access and never moves, renames, or deletes Drive files.</p></div>':''}<div id="drive-picker" class="demo-folder-picker" hidden><h3>Add a source folder</h3><p>Paste a folder link, or choose from the folders available to your Google account.</p><label class="field-label" for="drive-folder-input">Google Drive folder link or ID</label><input id="drive-folder-input" class="modal-input" placeholder="https://drive.google.com/drive/folders/…"><label><input id="include-subfolders" type="checkbox" checked> Include subfolders</label><div id="drive-folder-list"></div><button id="more-drive-folders" hidden>More folders ↓</button><div class="picker-actions"><button id="cancel-drive-folder">Cancel</button><button id="import-drive-folder" class="primary">Add folder</button></div><p id="drive-error" class="inline-error" role="alert"></p></div>${live?sources.map(s=>`<div class="source-row"><span class="folder-symbol">${icon('folder',21)}</span><div><strong>${esc(s.name)}</strong><small>${s.syncedAt?'Updated '+new Date(s.syncedAt).toLocaleString():'Not yet refreshed'} · ${s.recursive?'Includes subfolders':'This folder only'}</small></div><span>${s.ids.length} photos</span><button data-refresh-source="${esc(s.id)}">${icon('refresh',15)} Refresh</button><button data-view-drive="${esc(s.id)}">View photos ${icon('arrow-up-right',14)}</button><button data-unlink-drive="${esc(s.id)}" class="delete-setting">${icon('trash',14)} Remove</button></div>`).join(''):''}<div class="source-guidance"><span>${icon('arrow-up-right',22)}</span><div><h3>One library. Every photographer.</h3><p>Add your main folder with subfolders included, or choose individual photographer folders. The same Drive file appears only once in All photos.</p><p>Tags and post collections are saved to the TADA database. Clearing browser data will not erase them. Originals stay in Drive.</p></div></div></section>`}
 function bindRealConnections(){
  if($('#add-drive-source'))$('#add-drive-source').onclick=async()=>{$('#drive-picker').hidden=false;$('#drive-folder-list').replaceChildren();try{await loadDriveFolders()}catch(e){$('#drive-error').textContent=e.message}};

@@ -63,11 +63,12 @@ const folderMetadata = (get,id) => get(`files/${id}`,{
   supportsAllDrives:'true'
 });
 
-async function visibleSources(workspace,get,parallelFolders=1) {
+async function visibleSources(workspace,get,parallelFolders=1,onPhotos) {
   const sources = [];
   for(const binding of workspace.sources) {
     try {
-      const result = await indexFolder({rootId:binding.id,recursive:binding.recursive,get,parallelFolders});
+      const result = await indexFolder({rootId:binding.id,recursive:binding.recursive,get,parallelFolders,
+        onPhotos:onPhotos && (photos => onPhotos(binding,photos))});
       sources.push({binding,name:result.folder.name,folders:result.folders,files:result.files});
     } catch(error) {
       if(!driveDenied(error)) throw error;
@@ -138,19 +139,25 @@ async function authorizedPhoto(workspace,user,get,id) {
   throw fail(404,'This photo is unavailable in the workspace.');
 }
 
+const hasBinding = (workspace,binding) => workspace.sources.some(
+  source => source.id === binding.id && source.recursive === binding.recursive
+);
+
+function galleryPhoto(workspace,file) {
+  const tags = Object.hasOwn(workspace.tags,file.id) ? workspace.tags[file.id] : [];
+  return {id:file.id,name:file.name,modifiedTime:file.modifiedTime,tags,size:file.size,width:file.imageMediaMetadata?.width,height:file.imageMediaMetadata?.height,sourceFolderId:file.sourceFolderId};
+}
+
 function teamView(workspace,user,indexed) {
   const role = requireRole(workspace,user);
   const photoMap = new Map();
-  const sources = indexed.filter(({binding}) => workspace.sources.some(
-    source => source.id === binding.id && source.recursive === binding.recursive
-  )).map(({binding,name,folders,files}) => {
+  const sources = indexed.filter(({binding}) => hasBinding(workspace,binding)).map(({binding,name,folders,files}) => {
     const byId = new Map(folders.map(folder => [folder.id,{...folder,ids:[]}]));
     for(const file of files) {
       for(let folder=byId.get(file.sourceFolderId);folder;folder=byId.get(folder.parentId)){
         folder.ids.push(file.id);
       }
-      const tags = Object.hasOwn(workspace.tags,file.id) ? workspace.tags[file.id] : [];
-      photoMap.set(file.id,{id:file.id,name:file.name,modifiedTime:file.modifiedTime,tags,size:file.size,width:file.imageMediaMetadata?.width,height:file.imageMediaMetadata?.height,sourceFolderId:file.sourceFolderId});
+      photoMap.set(file.id,galleryPhoto(workspace,file));
     }
     return {id:binding.id,name,recursive:binding.recursive,ids:files.map(file => file.id),children:[...byId.values()].filter(folder => folder.id!==binding.id)};
   });
@@ -202,10 +209,26 @@ export function workspaceService(store,user,get) {
       return {id,name,role:'admin'};
     },
 
-    async view(id) {
+    async view(id,onPreview) {
       const workspace = await read(id);
       requireRole(workspace,user);
-      const indexed = await visibleSources(workspace,get,4);
+      const sample = new Map();
+      let previewSent = false;
+      const collect = onPreview && (async (binding,photos) => {
+        if (previewSent) return;
+        for (const photo of photos) {
+          sample.set(photo.id,{binding,photo});
+          if (sample.size >= 10) break;
+        }
+        if (sample.size < 6) return;
+        previewSent = true;
+        const current = await read(id);
+        // Check membership and source bindings again before sending partial results.
+        if (!roleFor(current,user) || current.archived) return;
+        const preview = [...sample.values()].filter(({binding}) => hasBinding(current,binding));
+        if (preview.length) onPreview(preview.map(({photo}) => galleryPhoto(current,photo)));
+      });
+      const indexed = await visibleSources(workspace,get,4,collect);
       return teamView(await read(id),user,indexed);
     },
 

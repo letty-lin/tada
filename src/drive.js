@@ -17,7 +17,7 @@ export function mergePhotos(existing, incoming) {
   for (const p of incoming) map.set(p.id, {...p, tags: map.get(p.id)?.tags || []});
   return [...map.values()];
 }
-export async function indexFolder({rootId, recursive, get, maxFiles=10000, maxFolders=500, parallelFolders=1}) {
+export async function indexFolder({rootId, recursive, get, maxFiles=10000, maxFolders=500, parallelFolders=1, onPhotos}) {
   const root = await get(`files/${fileId(rootId)}`, {fields:'id,name,mimeType,trashed',supportsAllDrives:'true'});
   if (root.trashed) throw Object.assign(new Error('This Drive folder is in the trash.'),{status:404});
   if (root.mimeType !== FOLDER_MIME) throw new Error('Choose a folder, not a file.');
@@ -35,6 +35,7 @@ export async function indexFolder({rootId, recursive, get, maxFiles=10000, maxFo
         if(file.mimeType?.startsWith('image/'))photos.set(file.id,{...file,sourcePath:folder.path,sourceFolderId:folder.id});
         if(photos.size>maxFiles)throw new Error('This source exceeds 10,000 photos. Add smaller folders.');
       }
+      if (onPhotos && photos.size) await onPhotos(photos.values());
       token=page.nextPageToken;
     } while(token);
     return {children,photos};
