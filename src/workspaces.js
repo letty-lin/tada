@@ -277,6 +277,28 @@ function boundPhoto(workspace,proof) {
   ));
 }
 
+function updatePhotoTags(current,id,tag,operation) {
+  const before = Object.hasOwn(current.tags,id) ? current.tags[id] : [];
+  const existing = before.some(value => sameName(value,tag));
+  const after = operation === 'remove' ? before.filter(value => !sameName(value,tag))
+    : existing ? before : [...before,tag];
+  if(after.length > 50 || !before.length && after.length && Object.keys(current.tags).length >= 10000) {
+    throw fail(409,'This workspace has reached its tag limit.');
+  }
+  if(after.length) Object.defineProperty(current.tags,id,{value:after,enumerable:true,configurable:true,writable:true});
+  else delete current.tags[id];
+}
+
+function updatePhotoCollection(current,id,collectionId,operation) {
+  const collection = current.collections.find(item => item.id === collectionId);
+  if(!collection) throw fail(404,'That collection is unavailable.');
+  if(operation === 'remove') collection.ids = collection.ids.filter(value => value !== id);
+  else if(!collection.ids.includes(id)) {
+    if(collection.ids.length >= 10000) throw fail(409,'This collection has reached its photo limit.');
+    collection.ids.push(id);
+  }
+}
+
 async function prepareOperation(workspace,user,input,get,store) {
   switch(input?.action) {
     case 'rename-workspace': {
@@ -337,25 +359,27 @@ async function prepareOperation(workspace,user,input,get,store) {
       const proof = await authorizedPhoto(workspace,user,get,id);
       return current => {
         if(!boundPhoto(current,proof)) throw fail(404,'This photo is unavailable in the workspace.');
-        if(tag) {
-          const before = Object.hasOwn(current.tags,id) ? current.tags[id] : [];
-          const existing = before.some(value => sameName(value,tag));
-          const after = tagOperation === 'remove' ? before.filter(value => !sameName(value,tag))
-            : existing ? before : [...before,tag];
-          if(after.length > 50 || !before.length && after.length && Object.keys(current.tags).length >= 10000) {
-            throw fail(409,'This workspace has reached its tag limit.');
-          }
-          if(after.length) Object.defineProperty(current.tags,id,{value:after,enumerable:true,configurable:true,writable:true});
-          else delete current.tags[id];
-        }
-        if(collectionId) {
-          const collection = current.collections.find(item => item.id === collectionId);
-          if(!collection) throw fail(404,'That collection is unavailable.');
-          if(collectionOperation === 'remove') collection.ids = collection.ids.filter(value => value !== id);
-          else if(!collection.ids.includes(id)) {
-            if(collection.ids.length >= 10000) throw fail(409,'This collection has reached its photo limit.');
-            collection.ids.push(id);
-          }
+        if(tag) updatePhotoTags(current,id,tag,tagOperation);
+        if(collectionId) updatePhotoCollection(current,id,collectionId,collectionOperation);
+      };
+    }
+    case 'edit-photos': {
+      const {photoIds,tags=[],collectionIds=[]} = input;
+      if(!Array.isArray(photoIds) || !photoIds.length || photoIds.length>48 ||
+        !Array.isArray(tags) || tags.length>50 || !Array.isArray(collectionIds) || collectionIds.length>200 ||
+        !tags.length && !collectionIds.length) throw fail(400,'Choose up to 48 photos and a tag or collection change.');
+      const ids = [...new Set(photoIds.map(fileId))];
+      const names = tags.map(tag=>text(tag,80,'tag'));
+      const collections = [...new Set(collectionIds.map(id=>text(id,80,'collection ID')))];
+      const proofs = [];
+      for(let start=0;start<ids.length;start+=4) {
+        proofs.push(...await Promise.all(ids.slice(start,start+4).map(id=>authorizedPhoto(workspace,user,get,id))));
+      }
+      return current => {
+        if(!proofs.every(proof=>boundPhoto(current,proof))) throw fail(404,'A photo is unavailable in the workspace.');
+        for(const id of ids) {
+          for(const tag of names) updatePhotoTags(current,id,tag,'add');
+          for(const collectionId of collections) updatePhotoCollection(current,id,collectionId,'add');
         }
       };
     }

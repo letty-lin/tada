@@ -1,14 +1,16 @@
 import {createWorkspaceDemo} from './workspace-demo.js';
 import {createWorkspaceUI} from './workspaces.js';
+import {downloadPhotos} from './downloads.js';
 import {createPhotoControls} from './photo-controls.js';
-import {icon,hydrateIcons,folderNavIcon} from "./icons.js";
-import {mergePhotos,normalizeTags,getSourceViews,sortGalleryPhotos} from "./library.js";
+import {icon,hydrateIcons} from "./icons.js";
+import {mergePhotos,normalizeTags,getSourceViews,getFolderTree,sortGalleryPhotos} from "./library.js";
 const $ = (s) => document.querySelector(s);
 const imageUrl = photo => `/api/drive/files/${encodeURIComponent(photo.driveId)}/thumbnail`;
 let driveStatus={configured:false,connected:false}, live=false, driveBusy=false;
 let collapsedSources=new Set();
 let databaseRevision=0,storageReady=false,saveQueue=Promise.resolve(),saveFailed=false,lastSaveError='';
-function saveFolderExpansion(){if(live&&storageReady)save()}
+const expandedSources=new Set();
+let downloading=false;
 let photos=[],collections=[],sources=[];
 let activeFolder=null, activeCollection=null, query='', activeTags=new Set(), selected=new Set(), limit=48, sort='newest', compact=false, toastTimer;
 const esc = (value) => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -38,8 +40,8 @@ function navigate(folder=null,id=null){activeFolder=folder;activeCollection=id;l
 function renderNav(){
  $('#all-photos').classList.toggle('active',!activeFolder&&!activeCollection);
  $('#source-count').textContent=sources.length;$('#total-count').textContent=live?new Set(sources.flatMap(s=>s.ids)).size:photos.length;$('.library-actions>span:last-child').textContent=live?'Google Drive':'Signed out';
- $('#folders').innerHTML=getSourceViews(sources,collapsedSources).map(s=>{const expandable=!!s.children?.length;return `<button title="${esc(s.path||s.name)}${expandable?' · Click to show or hide subfolders':''}" class="nav-item ${s.child?'child-folder':''} ${activeFolder===s.id?'active':''}" data-folder="${esc(s.id)}" ${expandable?`data-folder-toggle="${esc(s.id)}" aria-expanded="${!collapsedSources.has(s.id)}"`:''}><span>${folderNavIcon(expandable,collapsedSources.has(s.id))}</span><span class="nav-text">${esc(s.name)}</span><b>${s.ids.length}</b></button>`}).join('');
- $('#collections-nav').innerHTML=collections.map(c=>`<button class="nav-item ${activeCollection===c.id?'active':''}" data-collection="${esc(c.id)}"><span class="collection-nav-icon">${icon('collection')}</span><span class="nav-text">${esc(c.name)}</span><b>${c.ids.length}</b></button>`).join('');
+ $('#folders').innerHTML=getFolderTree(sources,expandedSources).map(s=>`<button title="${esc(s.path||s.name)}" aria-label="${esc(s.name)}" class="nav-item ${s.depth?'child-folder':''} ${activeFolder===s.id?'active':''}" style="--folder-depth:${s.depth}" data-folder="${esc(s.id)}" ${s.hasChildren?`data-folder-toggle aria-expanded="${expandedSources.has(s.id)}"`:''}><span>${icon('folder')}</span><span class="nav-text">${esc(s.name)}</span><b>${s.ids.length}</b></button>`).join('');
+ $('#collections-nav').innerHTML=collections.map(c=>`<button title="${esc(c.name)}" aria-label="${esc(c.name)}" class="nav-item ${activeCollection===c.id?'active':''}" data-collection="${esc(c.id)}"><span class="collection-nav-icon">${icon('collection')}</span><span class="nav-text">${esc(c.name)}</span><b>${c.ids.length}</b></button>`).join('');
  $('#collection-cards').innerHTML=collections.slice(0,3).map(c=>{const p=photos.find(p=>c.ids.includes(p.id));return `<button class="collection-card" data-collection="${esc(c.id)}" style="background:${c.color}">${p?`<img class="collection-cover" src="${imageUrl(p,700)}" alt="" loading="lazy">`:''}<span class="collection-shade"></span><span class="tiny-label">POST COLLECTION</span><span class="collection-card-info"><strong>${esc(c.name)}</strong><small>${c.ids.length} photos · Curated by you</small></span><span class="arrow">${icon('arrow-up-right')}</span></button>`}).join('');
  $('#collection-strip').hidden=!!activeCollection||!!activeFolder||!collections.length;
  const title=collection()?.name||sourceViews().find(s=>s.id===activeFolder)?.name||'All photos';$('#breadcrumb').textContent=title;$('#library-title').textContent=title;
@@ -121,7 +123,7 @@ function renderSettings(tab){
 function connectionsMarkup(){return realConnectionsMarkup()}
 function bindConnections(){bindRealConnections()}
 window.addEventListener('hashchange',render);
-document.addEventListener('click',e=>{const folder=e.target.closest('[data-folder]');if(folder){if(folder.hasAttribute('data-folder-toggle')){const id=folder.dataset.folder;collapsedSources.has(id)?collapsedSources.delete(id):collapsedSources.add(id);saveFolderExpansion()}navigate(folder.dataset.folder)}const col=e.target.closest('[data-collection]');if(col)navigate(null,col.dataset.collection);const tag=e.target.closest('[data-filter-tag]');if(tag)toggleTag(tag.dataset.filterTag);const frame=e.target.closest('[data-preview]');if(frame&&!e.target.matches('[data-select]'))preview(frame.dataset.preview)});
+document.addEventListener('click',e=>{const folder=e.target.closest('[data-folder]');if(folder){if(folder.hasAttribute('data-folder-toggle')&&!$('.app-frame').classList.contains('sidebar-compact')){const id=folder.dataset.folder;if(activeFolder===id&&expandedSources.has(id))expandedSources.delete(id);else expandedSources.add(id)}navigate(folder.dataset.folder)}const col=e.target.closest('[data-collection]');if(col)navigate(null,col.dataset.collection);const tag=e.target.closest('[data-filter-tag]');if(tag)toggleTag(tag.dataset.filterTag);const frame=e.target.closest('[data-preview]');if(frame&&!e.target.matches('[data-select]'))preview(frame.dataset.preview)});
 $('#gallery').addEventListener('change',e=>{if(e.target.matches('[data-select]')){const id=e.target.dataset.select;e.target.checked?selected.add(id):selected.delete(id);renderSelection()}});
 $('#gallery').addEventListener('keydown',e=>{if(e.target.matches('[data-preview]')&&['Enter',' '].includes(e.key)){e.preventDefault();preview(e.target.dataset.preview)}});
 $('#all-photos').onclick=()=>navigate();$('.brand').onclick=e=>{e.preventDefault();navigate()};
@@ -142,6 +144,13 @@ $('#settings').onclick=()=>{if(!teamUI.settings())openSettings()};
 $('#collection-settings').onclick=()=>openSettings('collections');
 $('#remove-from-collection').onclick=()=>{const c=collection();const n=selected.size;c.ids=c.ids.filter(id=>!selected.has(id));selected.clear();save();render();toast(`${n} photos removed from this collection. Originals kept.`)};
 $('#download').onclick=downloadOriginals;
+$('#sidebar-toggle').onclick=()=>{
+ const compact=$('.app-frame').classList.toggle('sidebar-compact');
+ const label=compact?'Expand sidebar':'Collapse sidebar';
+ $('#sidebar-toggle').setAttribute('aria-expanded',String(!compact));
+ $('#sidebar-toggle').setAttribute('aria-label',label);
+ $('#sidebar-toggle').title=label;
+};
 document.addEventListener('keydown',e=>{if(e.key==='/'&&$('#team-page').hidden&&!location.hash.startsWith('#settings')&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!$('#modal').open){e.preventDefault();$('#search').focus()}if(e.key==='Escape'&&!$('#modal').open){selected.clear();renderSelection()}});
 $('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal()}});
 document.addEventListener('error',e=>{if(e.target instanceof HTMLImageElement&&!e.target.dataset.fallback){e.target.dataset.fallback='true';e.target.src='./placeholder.svg'}},true);
@@ -149,7 +158,8 @@ let workspaceDemo;
 const teamUI = createWorkspaceUI({
  api:(...args)=>workspaceDemo ? workspaceDemo.api(...args) : api(...args),
  loadWorkspace,
- isDemo:()=>Boolean(workspaceDemo),esc,modal,closeModal,toast,renderPersonal:()=>navigate()
+ loadOriginal:path=>apiResponse(path),
+ isDemo:()=>Boolean(workspaceDemo),esc,modal,closeModal,toast,renderPersonal:()=>{expandedSources.clear();navigate()}
 });
 $('#start-workspace-demo').onclick=async()=>{
  workspaceDemo ||= createWorkspaceDemo();
@@ -193,7 +203,19 @@ function bindRealConnections(){
 }
 async function loadDriveFolders(pageToken=''){const data=await api('/api/drive/folders'+(pageToken?'?pageToken='+encodeURIComponent(pageToken):''));$('#drive-folder-list').insertAdjacentHTML('beforeend',(data.files||[]).map(f=>`<button type="button" class="drive-folder-option" data-drive-folder="${esc(f.id)}">${icon('folder',16)} ${esc(f.name)}</button>`).join(''));document.querySelectorAll('[data-drive-folder]').forEach(b=>b.onclick=()=>{$('#drive-folder-input').value=b.dataset.driveFolder});$('#more-drive-folders').hidden=!data.nextPageToken;$('#more-drive-folders').onclick=()=>loadDriveFolders(data.nextPageToken).catch(e=>$('#drive-error').textContent=e.message)}
 async function importFolder(folderId,recursive){if(driveBusy)throw new Error('Wait for the current source to finish loading.');driveBusy=true;try{const data=await api('/api/drive/index',{method:'POST',body:JSON.stringify({folderId,recursive})});const incoming=data.files.map(f=>({id:'drive-'+f.id,driveId:f.id,title:f.name,filename:f.name,photographer:f.sourcePath,sourcePath:f.sourcePath,sourceFolderId:f.sourceFolderId,size:f.size?`${(Number(f.size)/1048576).toFixed(1)} MB`:'—',date:f.modifiedTime?.slice(0,10)||'',modifiedTime:f.modifiedTime,width:f.imageMediaMetadata?.width,height:f.imageMediaMetadata?.height,tags:[],canDownload:f.capabilities?.canDownload!==false}));photos=mergePhotos(photos,incoming);const source={id:'drive-'+data.folder.id,driveId:data.folder.id,name:data.folder.name,path:data.folder.name,recursive,ids:incoming.map(p=>p.id),children:(data.folders||[]).filter(f=>f.id!==data.folder.id).map(f=>({id:'drive-'+f.id,name:f.name,path:f.path,ids:incoming.filter(p=>p.sourceFolderId===f.id||p.sourcePath.startsWith(f.path+' / ')).map(p=>p.id)})),syncedAt:data.syncedAt};sources=sources.filter(s=>s.id!==source.id);sources.push(source);await save();if(saveFailed)throw new Error(lastSaveError)}finally{driveBusy=false}}
-function downloadOriginals(){const chosen=photos.filter(p=>selected.has(p.id));modal('Download originals',`${chosen.length} selected photos. Downloads use the original Google Drive files.`,chosen.map(p=>`<a class="download-file" href="/api/drive/files/${esc(p.driveId)}/download" download>${esc(p.filename)} <span>${p.canDownload?'↓ Download':'Owner may restrict download'}</span></a>`).join(''),'Done',closeModal)}
+async function downloadOriginals(){
+ if(downloading)return;
+ const chosen=photos.filter(photo=>selected.has(photo.id)).map(photo=>({...photo,name:photo.filename}));
+ if(!chosen.length)return;
+ const button=$('#download');
+ downloading=true;button.disabled=true;
+ try{
+  await downloadPhotos(chosen,photo=>apiResponse(`/api/drive/files/${encodeURIComponent(photo.driveId)}/download`));
+  for(const photo of chosen)selected.delete(photo.id);
+  if(!$('#library-page').hidden)renderSelection();
+ }catch(error){toast(error.message)}
+ finally{downloading=false;button.disabled=false;}
+}
 $('#mode-switch').onclick=()=>openSettings('connections');
 async function bootstrap(){
  $('#startup-status').hidden=false;$('.app-frame').inert=true;

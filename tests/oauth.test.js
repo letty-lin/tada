@@ -202,6 +202,13 @@ test('team workspaces share edits without granting Drive access or changing pers
   assert.deepEqual(restricted.collections[0].ids,[photoA]);
   assert.doesNotMatch(JSON.stringify(restricted),/Restricted|shared-photo-bb|shared-folder-b/);
   assert.equal((await apply(viewer,{action:'edit-photo',photoId:photoA,tag:'Blocked',tagOperation:'add'})).status,403);
+  const addBatch={action:'edit-photos',photoIds:[photoA,photoB],tags:['Batch'],collectionIds:[collectionId]};
+  assert.equal((await apply(viewer,addBatch)).status,403);
+  assert.equal((await apply(editor,{...addBatch,photoIds:[photoA,'missing-photo-123']})).status,404);
+  assert.ok(!(await view(editor)).data.photos.some(photo=>photo.tags.includes('Batch')));
+  assert.equal((await apply(editor,addBatch)).status,200);
+  assert.ok((await view(editor)).data.photos.every(photo=>photo.tags.includes('Batch')));
+  assert.deepEqual((await view(editor)).data.collections[0].ids,[photoA,photoB]);
   assert.equal((await request(path+'/files/'+photoB+'/thumbnail',{cookie:viewer})).status,404);
   const preview=await request(path+'/files/'+photoA+'/thumbnail',{cookie:viewer});
   assert.equal(preview.status,200);assert.equal(preview.body,'team photo');

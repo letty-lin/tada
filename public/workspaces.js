@@ -1,14 +1,18 @@
-import {getSourceViews,normalizeTags,sortGalleryPhotos} from './library.js';
-import {icon,hydrateIcons,folderNavIcon} from './icons.js';
+import {getSourceViews,getFolderTree,normalizeTags,sortGalleryPhotos} from './library.js';
+import {icon,hydrateIcons} from './icons.js';
 import {createPhotoControls} from './photo-controls.js';
+import {downloadPhotos} from './downloads.js';
 
-export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
+export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
   const chooser = get('#workspace-switcher');
   const section = get('#team-page');
   const sidebar = get('#team-nav');
   const settingsButton = get('#settings');
   const openingStatus = get('#workspace-opening');
+  const selectionBar = get('#team-selection-bar');
+  let selected = new Set();
+  let downloading = false;
   let workspace = null;
   let pendingWorkspace = null;
   let teams = [];
@@ -20,7 +24,7 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
   const activeTags = new Set();
   let sort = 'newest';
   let compact = false;
-  let collapsed = new Set();
+  const expandedFolders = new Set();
   let previewIds = [];
   const controls = createPhotoControls({
     searchId:'team-search',
@@ -83,7 +87,8 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
       activeTags.clear();
       controls.search.reset();
       controls.closeMenus();
-      collapsed = new Set();
+      expandedFolders.clear();
+      selected = new Set();
       render();
       return true;
     } catch(error) {
@@ -204,7 +209,7 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
   const canEdit = () => workspace.role !== 'viewer';
   const isAdmin = () => workspace.role === 'admin';
   const destination = () => `Save to ${workspace.name} · Team members`;
-  const navButton = (id,label,iconName,count,folder) => `<button type="button" class="nav-item ${folder?.child ? 'child-folder' : ''} ${view === id ? 'active' : ''}" data-team-view="${esc(id)}" ${folder?.children?.length ? `data-team-toggle="${esc(folder.id)}" aria-expanded="${!collapsed.has(folder.id)}"` : ''} ${view === id ? 'aria-current="page"' : ''}><span ${iconName === 'collection' ? 'class="collection-nav-icon"' : ''}>${folder ? folderNavIcon(Boolean(folder.children?.length),collapsed.has(folder.id)) : icon(iconName)}</span><span class="nav-text">${esc(label)}</span>${count === undefined ? '' : `<b>${count}</b>`}</button>`;
+  const navButton = (id,label,iconName,count,folder) => `<button type="button" title="${esc(folder?.path||label)}" aria-label="${esc(label)}" class="nav-item ${folder?.depth?'child-folder':''} ${view === id ? 'active' : ''}" style="--folder-depth:${folder?.depth||0}" data-team-view="${esc(id)}" ${folder?.hasChildren ? `data-team-toggle="${esc(folder.id)}" aria-expanded="${expandedFolders.has(folder.id)}"` : ''} ${view === id ? 'aria-current="page"' : ''}><span${iconName === 'collection' ? ' class="collection-nav-icon"' : ''}>${icon(iconName)}</span><span class="nav-text">${esc(label)}</span>${count === undefined ? '' : `<b>${count}</b>`}</button>`;
   const media = (id,kind,workspaceId=workspace.id) => isDemo() ? '/placeholder.svg' : `/api/workspaces/${encodeURIComponent(workspaceId)}/files/${encodeURIComponent(id)}/${kind}`;
   const pageHeading = (team,title) => `<section class="page-heading"><div><div class="eyebrow">TEAM WORKSPACE</div><h1>${esc(title)}</h1>
     <p>${esc(team.name)} · ${esc(roleLabel(team.role))}</p></div></section>`;
@@ -222,6 +227,10 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     const demoButton = get('#start-workspace-demo');
     if(isDemo()) demoButton.hidden = active;
     get('#workspace-title').textContent = current?.name || 'Personal library';
+    const chooserLabel=`Switch workspace: ${current?.name || 'Personal library'}`;
+    chooser.setAttribute('aria-label',chooserLabel);
+    chooser.title=chooserLabel;
+    selectionBar.hidden = true;
     get('#workspace-subtitle').textContent = active ? roleLabel(current.role) : 'Only you';
     get('#workspace-initial').textContent = active ? current.name.slice(0,1).toUpperCase() : 'P';
     settingsButton.disabled = Boolean(pendingWorkspace);
@@ -244,7 +253,7 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     sidebar.innerHTML = `<div class="section-label">LIBRARY</div>
       ${navButton('photos','All photos','grid',workspace.photos.length)}
       <div class="section-label folder-label">SOURCE FOLDERS <span>${workspace.sources.length + (isAdmin() ? workspace.unavailableSources.length : 0)}</span></div>
-      ${getSourceViews(workspace.sources,collapsed).map(item => navButton('folder:'+item.id,item.name,'folder',item.ids.length,item)).join('')}
+      ${getFolderTree(workspace.sources,expandedFolders).map(item => navButton('folder:'+item.id,item.name,'folder',item.ids.length,item)).join('')}
       <div class="section-label collection-label">POST COLLECTIONS${canEdit() ? '<button type="button" data-team-action="collection" aria-label="Create collection"><span data-icon="plus"></span></button>' : ''}</div>
       ${workspace.collections.map(item => navButton('collection:'+item.id,item.name,'collection',item.ids.length)).join('')}`;
 
@@ -282,6 +291,7 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     pendingControls.querySelector('#team-sort-menu').hidden = true;
     get('#team-photo-controls').append(pendingControls);
     hydrateIcons(section);
+    get('#team-select-all').disabled = true;
     renderPendingPhotos(pending);
   }
 
@@ -323,6 +333,7 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     return `<section class="library-section"><div class="library-heading"><div><h2>${esc(title)}</h2><span class="photo-result-count" id="team-photo-count" role="status"></span></div><div class="library-actions"><span class="live-dot"></span><span>Google Drive</span></div></div>
       <div id="team-photo-controls"></div>
       ${hiddenCount ? '<p class="settings-note">Some folders are unavailable to your Google account. Ask for access in Drive.</p>' : ''}
+      <div class="gallery-meta"><label><input type="checkbox" id="team-select-all"> <span id="team-select-label">Select visible photos</span></label></div>
       <div id="team-gallery-results"></div></section>`;
   }
 
@@ -330,7 +341,7 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     const src = media(photo.id,'thumbnail',workspaceId);
     const thumbnail = `<img src="${src}" alt="${loadingPreview ? esc(photo.name) : ''}" loading="${loadingPreview ? 'eager' : 'lazy'}">`;
     const frame = loadingPreview ? `<div class="photo-frame team-loading-photo">${thumbnail}</div>`
-      : `<button type="button" class="photo-frame team-photo" data-team-photo="${esc(photo.id)}" aria-label="Open ${esc(photo.name)}">${thumbnail}</button>`;
+      : `<div class="photo-frame">${thumbnail}<button type="button" class="team-photo-open" data-team-photo="${esc(photo.id)}" aria-label="Open ${esc(photo.name)}"><span class="preview-hint">${icon('arrow-up-right',12)} Preview</span></button><input type="checkbox" class="photo-check" data-team-select="${esc(photo.id)}" aria-label="Select ${esc(photo.name)}"></div>`;
     return `<article class="photo-card">${frame}
       <div class="photo-info"><div class="photo-title-row"><strong>${esc(photo.name)}</strong></div><div class="photo-tags">${photo.tags.map(tag => `<span class="tag">${esc(tag)}</span>`).join('')}</div></div>
       </article>`;
@@ -343,6 +354,104 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     get('#team-gallery-results').innerHTML = `<div class="gallery${compact ? ' compact' : ''}">${photos.slice(0,visibleLimit).map(photo => photoCard(photo,workspace.id)).join('')}</div>
       ${photos.length > visibleLimit ? '<button type="button" data-team-action="more" class="filter-button">Load more photos</button>' : ''}
       ${photos.length ? '' : `<div class="empty"><h3>${emptyTitle}</h3>${search || activeTags.size ? '<p>Try a different filename or tag.</p>' : ''}</div>`}`;
+    renderSelection();
+  }
+
+  function visibleCheckboxes() {
+    return [...section.querySelectorAll('[data-team-select]')];
+  }
+
+  function renderSelection() {
+    if (section.hidden || pendingWorkspace || view === 'settings') return;
+    const inputs=visibleCheckboxes();
+    let visibleSelected=0;
+    for (const input of inputs) {
+      input.checked=selected.has(input.dataset.teamSelect);
+      input.closest('.photo-card').classList.toggle('selected',input.checked);
+      if (input.checked) visibleSelected++;
+    }
+    const all=get('#team-select-all');
+    all.checked=inputs.length>0 && visibleSelected===inputs.length;
+    all.indeterminate=visibleSelected>0 && !all.checked;
+    all.disabled=!inputs.length;
+    get('#team-select-label').textContent=all.checked?'All visible photos selected':'Select visible photos';
+    selectionBar.hidden=!selected.size;
+    get('#team-selection-count').textContent=`${selected.size} selected`;
+    for (const action of ['tags','collections']) get(`[data-team-bulk="${action}"]`).hidden=!canEdit();
+    const download=get('[data-team-bulk="download"]');
+    download.hidden=isDemo();
+    download.disabled=downloading;
+    get('#team-download-label').textContent=downloading?'Preparing download…':'Download originals';
+  }
+
+  function selectedPhotos() {
+    return workspace.photos.filter(photo=>selected.has(photo.id));
+  }
+
+  async function downloadSelection() {
+    if (downloading) return;
+    const chosen=selectedPhotos();
+    const workspaceId=workspace.id;
+    const selection=selected;
+    downloading=true;
+    renderSelection();
+    try {
+      await downloadPhotos(chosen,photo=>loadOriginal(media(photo.id,'download',workspaceId)));
+      for (const photo of chosen) selection.delete(photo.id);
+    } catch(error) {
+      toast(error.message);
+    } finally {
+      downloading=false;
+      renderSelection();
+    }
+  }
+
+  async function saveSelection(chosen,changes) {
+    const id=workspace.id;
+    let saved=0;
+    try {
+      while (saved<chosen.length) {
+        const photoIds=chosen.slice(saved,saved+48).map(photo=>photo.id);
+        await apiWorkspace(id,{action:'edit-photos',photoIds,...changes});
+        saved+=photoIds.length;
+      }
+    } catch (error) {
+      throw saved ? new Error(`${saved} photos updated. ${error.message}`) : error;
+    } finally {
+      if (saved && workspace?.id===id) await refreshWorkspace(id);
+    }
+  }
+
+  function addSelectedTags() {
+    const chosen=selectedPhotos();
+    modal('Add tags',`${chosen.length} selected photos.`,
+      '<label class="field-label" for="team-bulk-tags">Tags, separated by commas</label><input id="team-bulk-tags" class="modal-input" maxlength="250" required autofocus>',
+      'Add tags',modalTask(async()=>{
+        const tags=normalizeTags(get('#team-bulk-tags').value.split(','));
+        if (!tags.length) throw new Error('Enter at least one tag.');
+        if (tags.length>50) throw new Error('Enter up to 50 tags.');
+        if (tags.some(tag=>tag.length>80)) throw new Error('Each tag must be 80 characters or fewer.');
+        await saveSelection(chosen,{tags});
+        closeModal();
+        toast(`Tags added to ${chosen.length} selected photos.`);
+      }));
+  }
+
+  function addSelectedToCollections() {
+    const chosen=selectedPhotos();
+    if (!workspace.collections.length) {
+      toast('Create a collection from the sidebar first.');
+      return;
+    }
+    const choices=workspace.collections.map(collection=>`<label class="collection-choice"><input type="checkbox" name="team-bulk-collection" value="${esc(collection.id)}"><span>${esc(collection.name)}</span></label>`).join('');
+    modal('Add to collections',`${chosen.length} selected photos.`,
+      `<div class="choice-list">${choices}</div>`,'Add to collections',modalTask(async()=>{
+        const checked=[...document.querySelectorAll('[name="team-bulk-collection"]:checked')];
+        if (!checked.length) throw new Error('Choose at least one collection.');
+        await saveSelection(chosen,{collectionIds:checked.map(input=>input.value)});
+        closeModal();
+        toast('Selected photos added to the chosen collections.');
+      }));
   }
 
   function settingsMarkup() {
@@ -585,10 +694,11 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     const target = event.target.closest('[data-team-view]');
     if(!target) return;
     const folderId=target.dataset.teamToggle;
-    if(folderId&&view===target.dataset.teamView){
-      if(collapsed.has(folderId))collapsed.delete(folderId);
-      else collapsed.add(folderId);
+    if(folderId&&!get('.app-frame').classList.contains('sidebar-compact')){
+      if(view===target.dataset.teamView&&expandedFolders.has(folderId))expandedFolders.delete(folderId);
+      else expandedFolders.add(folderId);
     }
+    if (view!==target.dataset.teamView) selected = new Set();
     view = target.dataset.teamView;
     visibleLimit = 48;
     render();
@@ -610,6 +720,29 @@ export function createWorkspaceUI({api,loadWorkspace,isDemo,esc,modal,closeModal
     if(teamMember) memberForm(teamMember);
     if(teamRemoveSource) removeSource(teamRemoveSource);
   };
+
+  section.addEventListener('change',event=>{
+    const input=event.target;
+    if (input.id==='team-select-all') {
+      for (const checkbox of visibleCheckboxes()) {
+        if (input.checked) selected.add(checkbox.dataset.teamSelect);
+        else selected.delete(checkbox.dataset.teamSelect);
+      }
+    } else if (input.dataset.teamSelect) {
+      if (input.checked) selected.add(input.dataset.teamSelect);
+      else selected.delete(input.dataset.teamSelect);
+    } else return;
+    renderSelection();
+  });
+  const bulkActions={clear:()=>{selected.clear();renderSelection();},tags:addSelectedTags,
+    collections:addSelectedToCollections,download:downloadSelection};
+  selectionBar.addEventListener('click',event=>{
+    const action=event.target.closest('[data-team-bulk]')?.dataset.teamBulk;
+    if(action) bulkActions[action]();
+  });
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&!selectionBar.hidden&&!get('#modal').open)bulkActions.clear();
+  });
 
   async function openDemo(id) {
     if (!await openWorkspace(id)) return;

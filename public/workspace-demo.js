@@ -71,6 +71,15 @@ export function createWorkspaceDemo() {
         if(!input.name.trim()) throw new Error('Enter a collection name.');
         team.collections.push({id:crypto.randomUUID(),name:input.name.trim(),ids:[]});
         break;
+      case 'edit-photos': {
+        const picked = input.photoIds.map(photoId => team.photos.find(photo => photo.id === photoId));
+        if (picked.some(photo => !photo)) throw new Error('Photo unavailable.');
+        for (const photo of picked) photo.tags = [...new Set([...photo.tags,...(input.tags || [])])];
+        for (const collection of team.collections) {
+          if (input.collectionIds?.includes(collection.id)) collection.ids = [...new Set([...collection.ids,...input.photoIds])];
+        }
+        break;
+      }
       case 'edit-photo': {
         const photo = team.photos.find(item => item.id === input.photoId);
         if(!photo) throw new Error('Photo unavailable.');

@@ -119,8 +119,32 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 @media(max-width:760px){.photo-search{flex-basis:100%;min-width:0}}
 
 .photo-controls{position:relative}
-#team-gallery-results{margin-top:16px}
+#team-gallery-results{margin-top:0}
 .workspace-opening{margin:-16px 0 14px;padding:0 12px;color:var(--green);font-size:12px}
 .team-loading-photo{cursor:default}
 .team-loading-photo:hover>img{transform:none}
 .team-loading-controls{opacity:.65}
+
+.sidebar-header{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#sidebar-toggle{padding:5px;border-radius:7px;color:var(--green);flex:none}
+#sidebar-toggle:hover{background:#ffffff80}
+#folders .child-folder,#team-nav .child-folder{padding-left:calc(12px + min(var(--folder-depth,1),8)*13px)}
+.app-frame.sidebar-compact{grid-template-columns:60px minmax(0,1fr)}
+.app-frame.sidebar-compact .sidebar{overflow:visible;padding-inline:7px}
+.sidebar-compact .sidebar-header{flex-direction:column;gap:10px}
+.sidebar-compact .brand{padding:0}
+.sidebar-compact .brand>span:last-child,.sidebar-compact .workspace-label,.sidebar-compact .workspace-arrow,
+.sidebar-compact .sidebar .nav-text,.sidebar-compact .sidebar .nav-item b,.sidebar-compact .child-folder,
+.sidebar-compact .sidebar .section-label>span,.sidebar-compact #workspace-opening{display:none}
+.sidebar-compact .sidebar .section-label{font-size:0;padding:0;min-height:0;margin-block:12px 5px;letter-spacing:0}
+.sidebar-compact .sidebar .section-label:not(:has(button)){border-top:1px solid #ddd6e4}
+.sidebar-compact .sidebar .collection-label{justify-content:center}
+.sidebar-compact .sidebar .nav-item,.sidebar-compact .sidebar #settings{justify-content:center;padding-inline:0}
+.sidebar-compact #workspace-switcher{justify-content:center;padding:4px;margin:12px 0}
+.sidebar-compact #workspace-menu{left:calc(100% + 4px);top:12px;right:auto;min-width:190px}
+.sidebar-compact .sidebar-scroll{scrollbar-width:thin}
+.sidebar-compact .selection-bar{left:50%}
+.team-photo-open{position:absolute;inset:0;width:100%;padding:0;z-index:1;border-radius:inherit}
+.team-photo-open:focus-visible{outline-offset:-4px}
+.photo-frame:focus-within .preview-hint,.photo-frame:focus-within .photo-check{opacity:1}
+@media(hover:none){.photo-frame .preview-hint,.photo-frame .photo-check{opacity:1}}

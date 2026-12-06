@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fileId,parentQuery,indexFolder,FOLDER_MIME} from '../src/drive.js';
-import {mergePhotos,normalizeTags,getSourceViews} from '../public/library.js';
+import {mergePhotos,normalizeTags,getSourceViews,getFolderTree} from '../public/library.js';
 const root='root_folder_123';
 test('accepts folder links and IDs; rejects other hosts and query injection',()=>{
  assert.equal(fileId(`https://drive.google.com/drive/folders/${root}?usp=sharing`),root);
@@ -84,4 +84,15 @@ test('collapsing one source hides its descendants and keeps independently added 
  assert.deepEqual(getSourceViews(sources,new Set(['parent'])).map(s=>s.id),['parent','standalone','own-child']);
  assert.deepEqual(getSourceViews(sources).map(s=>s.id),['parent','nested','standalone','own-child']);
  assert.equal(sources[0].children.length,2);
+});
+test('folder rows start closed and expand one indented level at a time',()=>{
+ const sources=[{id:'centex',name:'Centex',children:[
+  {id:'day-one',path:'Centex / Day 1'},
+  {id:'round-one',path:'Centex / Day 1 / Round 1',parentId:'day-one'},
+  {id:'day-two',path:'Centex / Day 2',parentId:'centex'}
+ ]}];
+ const rows=(...ids)=>getFolderTree(sources,new Set(ids)).map(({id,depth})=>[id,depth]);
+ assert.deepEqual(rows(),[['centex',0]]);
+ assert.deepEqual(rows('centex'),[['centex',0],['day-one',1],['day-two',1]]);
+ assert.deepEqual(rows('centex','day-one'),[['centex',0],['day-one',1],['round-one',2],['day-two',1]]);
 });
