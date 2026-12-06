@@ -1,5 +1,6 @@
 import {getSourceViews,normalizeTags} from './library.js';
 import {icon,hydrateIcons,folderNavIcon} from './icons.js';
+import {createPhotoSearch} from './photo-search.js';
 
 export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
@@ -14,6 +15,11 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
   let search = '';
   let collapsed = new Set();
   let previewIds = [];
+  const photoSearch = createPhotoSearch('team-search', value => {
+    search = value;
+    visibleLimit = 48;
+    if (!section.hidden && photoSearch.form.isConnected) renderGalleryResults();
+  });
 
   function apiWorkspace(id,action) {
     return api('/api/workspaces' + (id ? '/' + encodeURIComponent(id) : ''), action && {
@@ -45,6 +51,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     view = 'photos';
     visibleLimit = 48;
     search = '';
+    photoSearch.reset();
     collapsed = new Set();
     render();
   }
@@ -184,36 +191,49 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
       ${workspace.collections.map(item => navButton('collection:'+item.id,item.name,'collection',item.ids.length)).join('')}`;
 
     const isSettings = view === 'settings';
+    const searchInputFocused = document.activeElement === photoSearch.input;
     section.innerHTML = `${isDemo() ? '<p class="team-demo-note">Demo · Sample data. Changes reset when you reload the page.</p>' : ''}<section class="page-heading"><div><div class="eyebrow">TEAM WORKSPACE</div><h1>${esc(title)}</h1>
       <p>${esc(workspace.name)} · ${esc(roleLabel(workspace.role))}</p></div></section>
-      ${isSettings ? settingsMarkup() : galleryMarkup(source || collection)}`;
+      ${isSettings ? settingsMarkup() : galleryMarkup()}`;
+    if (!isSettings) {
+      get('#team-photo-toolbar').prepend(photoSearch.form);
+      renderGalleryResults();
+      if (searchInputFocused) photoSearch.input.focus({preventScroll:true});
+    }
     hydrateIcons(section);
     hydrateIcons(sidebar);
     return true;
   }
 
-  function galleryPhotos(filter) {
+  function galleryPhotos() {
+    const filter = view.startsWith('folder:')
+      ? getSourceViews(workspace.sources).find(item => 'folder:' + item.id === view)
+      : workspace.collections.find(item => 'collection:' + item.id === view);
     const ids = filter ? new Set(filter.ids) : null;
     const candidates = ids ? workspace.photos.filter(photo => ids.has(photo.id)) : workspace.photos;
-    const term = search.trim().toLowerCase();
-    const photos = candidates.filter(photo => [photo.name,...photo.tags].some(value => value.toLowerCase().includes(term)));
-    return {photos,candidates};
+    const term = search.toLowerCase();
+    return term ? candidates.filter(photo => [photo.name,...photo.tags].some(value => value.toLowerCase().includes(term))) : candidates;
   }
 
-  function galleryMarkup(filter) {
-    const {photos,candidates}=galleryPhotos(filter);
+  function galleryMarkup() {
     const hiddenCount = Array.isArray(workspace.unavailableSources) ? workspace.unavailableSources.length : workspace.unavailableSources;
-    return `<form class="team-toolbar" id="team-search-form"><label class="search">${icon('search')}<input type="search" name="query" value="${esc(search)}" placeholder="Search photos or tags" aria-label="Search team photos or tags"></label><button type="submit" class="filter-button">Search</button>
+    return `<div class="team-toolbar photo-toolbar" id="team-photo-toolbar">
       <button type="button" data-team-action="refresh" class="filter-button">${icon('refresh')} Refresh folders</button>
       ${canEdit() ? '<button type="button" data-team-action="collection" class="filter-button">New collection</button>' : ''}
-      <span>${photos.length} photos · Shared tags and collections</span></form>
+      <span class="team-photo-count"><span id="team-photo-count" role="status"></span> · Shared tags and collections</span></div>
       ${hiddenCount ? '<p class="settings-note">Some folders are unavailable to your Google account. Ask for access in Drive.</p>' : ''}
-      <div class="gallery">${photos.slice(0,visibleLimit).map(photo => `<article class="photo-card">
+      <div id="team-gallery-results"></div>`;
+  }
+
+  function renderGalleryResults() {
+    const photos = galleryPhotos();
+    get('#team-photo-count').textContent = `${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}`;
+    get('#team-gallery-results').innerHTML = `<div class="gallery">${photos.slice(0,visibleLimit).map(photo => `<article class="photo-card">
         <button type="button" class="photo-frame team-photo" data-team-photo="${esc(photo.id)}" aria-label="Open ${esc(photo.name)}"><img src="${media(photo.id,'thumbnail')}" alt="" loading="lazy"></button>
         <div class="photo-info"><div class="photo-title-row"><strong>${esc(photo.name)}</strong></div><div class="photo-tags">${photo.tags.map(tag => `<span class="tag">${esc(tag)}</span>`).join('')}</div></div>
         </article>`).join('')}</div>
       ${photos.length > visibleLimit ? '<button type="button" data-team-action="more" class="filter-button">Load more photos</button>' : ''}
-      ${photos.length ? '' : `<div class="empty"><h3>${candidates.length ? 'No matching photos' : 'No photos here yet'}</h3></div>`}`;
+      ${photos.length ? '' : `<div class="empty"><h3>${search ? `No photos match “${esc(search)}”` : 'No photos here yet'}</h3>${search ? '<p>Try a different filename or tag.</p>' : ''}</div>`}`;
   }
 
   function settingsMarkup() {
@@ -340,11 +360,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
   function openPhoto(id,keepSequence=false) {
     const photo = workspace.photos.find(item => item.id === id);
     if(!photo) return;
-    if(!keepSequence){
-      const filter=getSourceViews(workspace.sources).find(folder => 'folder:'+folder.id===view)
-        || workspace.collections.find(collection => 'collection:'+collection.id===view);
-      previewIds=galleryPhotos(filter).photos.map(item => item.id);
-    }
+    if(!keepSequence) previewIds=galleryPhotos().map(item => item.id);
     if(!previewIds.includes(id))previewIds=[id];
     const index=previewIds.indexOf(id);
     const edit=canEdit();
@@ -482,13 +498,6 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     invite:() => memberForm(),
     more:() => {visibleLimit += 48; render();}
   };
-  section.addEventListener('submit',event => {
-    if(event.target.id !== 'team-search-form') return;
-    event.preventDefault();
-    search = event.target.elements.query.value;
-    visibleLimit = 48;
-    render();
-  });
   section.onclick = event => {
     const button = event.target.closest('button');
     if(!button || button.disabled) return;

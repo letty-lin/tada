@@ -1,5 +1,6 @@
 import {createWorkspaceDemo} from './workspace-demo.js';
 import {createWorkspaceUI} from './workspaces.js';
+import {createPhotoSearch} from './photo-search.js';
 import {icon,hydrateIcons,folderNavIcon} from "./icons.js";
 import {mergePhotos,normalizeTags,getSourceViews} from "./library.js";
 const $ = (s) => document.querySelector(s);
@@ -25,7 +26,7 @@ function save(){
 function toast(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').hidden=false;toastTimer=setTimeout(()=>$('#toast').hidden=true,4200)}
 function sourceViews(){return getSourceViews(sources)}
 function collection(){return collections.find(c=>c.id===activeCollection)}
-function filtered(){const available=new Set(sources.flatMap(s=>s.ids));let result=photos.filter(p=>(!live||available.has(p.id))&&(!activeFolder||sourceViews().find(s=>s.id===activeFolder)?.ids.includes(p.id))&&(!activeCollection||collection()?.ids.includes(p.id))&&(!activeTags.size||p.tags.some(t=>activeTags.has(t)))&&(!query||[p.filename,p.title,p.photographer,...p.tags].join(' ').toLowerCase().includes(query.toLowerCase())));if(live)result.sort((a,b)=>(b.modifiedTime||'').localeCompare(a.modifiedTime||''));if(sort==='oldest')result.reverse();if(sort==='name')result.sort((a,b)=>a.filename.localeCompare(b.filename));return result}
+function filtered(){const term=query.toLowerCase();const available=new Set(sources.flatMap(s=>s.ids));let result=photos.filter(p=>(!live||available.has(p.id))&&(!activeFolder||sourceViews().find(s=>s.id===activeFolder)?.ids.includes(p.id))&&(!activeCollection||collection()?.ids.includes(p.id))&&(!activeTags.size||p.tags.some(t=>activeTags.has(t)))&&(!term||[p.filename,...p.tags].some(value=>value.toLowerCase().includes(term))));if(live)result.sort((a,b)=>(b.modifiedTime||'').localeCompare(a.modifiedTime||''));if(sort==='oldest')result.reverse();if(sort==='name')result.sort((a,b)=>a.filename.localeCompare(b.filename));return result}
 function navigate(folder=null,id=null){activeFolder=folder;activeCollection=id;location.hash='library';selected.clear();limit=48;render();$('main').scrollTo({top:0,behavior:'smooth'})}
 function renderNav(){
  $('#all-photos').classList.toggle('active',!activeFolder&&!activeCollection);
@@ -42,10 +43,13 @@ function renderNav(){
 }
 function renderTags(){$('#filter-tags').innerHTML=allTags().map(t=>`<button class="tag-choice ${activeTags.has(t)?'active':''}" aria-pressed="${activeTags.has(t)}" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join('');$('#tag-filter-count').textContent=activeTags.size||'';$('#tag-filter').setAttribute('aria-expanded',String(!$('#filter-panel').hidden))}
 function renderGallery(){const results=filtered(),visible=results.slice(0,limit);
- $('#result-count').textContent=`${results.length} photos`;
+ $('#result-count').textContent=`${results.length} ${results.length===1?'photo':'photos'}`;
  $('#gallery').classList.toggle('compact',compact);
  $('#gallery').innerHTML=visible.map((p,i)=>`<article class="photo-card ${selected.has(p.id)?'selected':''}"><div class="photo-frame" tabindex="0" role="button" aria-label="Preview ${esc(p.title)} — ${esc(p.filename)}" data-preview="${p.id}"><img src="${imageUrl(p)}" alt="${esc(p.title)}" loading="${i<8?'eager':'lazy'}"><input class="photo-check" type="checkbox" data-select="${p.id}" aria-label="Select ${esc(p.filename)}" ${selected.has(p.id)?'checked':''}><span class="preview-hint">${icon('arrow-up-right',12)} Preview</span><span class="photo-credit">${esc(p.photographer)}</span></div><div class="photo-info"><div class="photo-title-row"><strong>${esc(p.filename)}</strong><span>${esc(p.size)}</span></div><div class="photo-tags">${p.tags.map(t=>`<button class="tag" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join('')}</div></div></article>`).join('');
  $('#empty').hidden=results.length>0;$('#load-more').hidden=visible.length>=results.length;$('#loaded-count').textContent=results.length?`Showing ${visible.length} of ${results.length} photos`:'';
+ $('#empty-title').textContent=query?`No photos match “${query}”`:'No photos here yet';
+ $('#empty-description').textContent=query?'Try a different filename or tag.':'Try another search or add photos from All photos.';
+ $('#clear-filters').hidden=!!query;
  $('#filter-summary').textContent=activeTags.size?`Tags: ${[...activeTags].join(' · ')}`:query?`Results for “${query}”`:'A fresh perspective, in every folder.';
  renderSelection();
 }
@@ -110,12 +114,13 @@ $('#gallery').addEventListener('change',e=>{if(e.target.matches('[data-select]')
 $('#gallery').addEventListener('keydown',e=>{if(e.target.matches('[data-preview]')&&['Enter',' '].includes(e.key)){e.preventDefault();preview(e.target.dataset.preview)}});
 $('#all-photos').onclick=()=>navigate();$('.brand').onclick=e=>{e.preventDefault();navigate()};
 ['#new-collection-side'].forEach(s=>$(s).onclick=()=>newCollection());
-$('#search').oninput=e=>{query=e.target.value;limit=48;renderGallery()};
+const personalPhotoSearch=createPhotoSearch('search',value=>{query=value;limit=48;renderGallery()});
+$('#personal-photo-toolbar').prepend(personalPhotoSearch.form);
 $('#tag-filter').onclick=()=>{$('#filter-panel').hidden=!$('#filter-panel').hidden;renderTags()};$('#clear-tags').onclick=()=>{activeTags.clear();renderTags();renderGallery()};
 $('#comfortable').onclick=()=>{compact=false;$('#comfortable').classList.add('active');$('#compact').classList.remove('active');renderGallery()};$('#compact').onclick=()=>{compact=true;$('#compact').classList.add('active');$('#comfortable').classList.remove('active');renderGallery()};
 $('#select-all').onchange=e=>{filtered().slice(0,limit).forEach(p=>e.target.checked?selected.add(p.id):selected.delete(p.id));renderSelection()};$('#clear-selection').onclick=()=>{selected.clear();renderSelection()};
 $('#load-more').onclick=()=>{limit+=48;renderGallery()};$('#bulk-tags').onclick=bulkTags;$('#add-to-collection').onclick=addToCollection;
-$('#clear-filters').onclick=()=>{query='';$('#search').value='';activeTags.clear();navigate()};
+$('#clear-filters').onclick=()=>{query='';personalPhotoSearch.reset();activeTags.clear();navigate()};
 $('#settings').onclick=()=>{if(!teamUI.settings())openSettings()};
 $('#collection-settings').onclick=()=>openSettings('collections');
 $('#remove-from-collection').onclick=()=>{const c=collection();const n=selected.size;c.ids=c.ids.filter(id=>!selected.has(id));selected.clear();save();render();toast(`${n} photos removed from this collection. Originals kept.`)};

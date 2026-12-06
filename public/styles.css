@@ -88,3 +88,34 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 .team-collection-menu>.choice-list{margin-top:8px}
 
 .team-context{font-size:11px;color:#756b81;white-space:nowrap}
+
+.photo-toolbar{--photo-control-height:40px;gap:10px;flex-wrap:wrap}
+.photo-toolbar .filter-button,.photo-toolbar .density-controls{height:var(--photo-control-height)}
+.photo-toolbar .filter-button{flex:none;white-space:nowrap}
+.photo-search{
+  flex:1 1 12rem;
+  min-width:min(100%,12rem);
+  height:var(--photo-control-height);
+  padding:0 4px 0 13px;
+  border-color:#eae5ef;
+  background:#f8f6fa;
+  color:#746c81;
+}
+.photo-search:focus-within{border-color:#8d7ca5;background:#fff}
+.photo-search input{flex:1;width:auto;padding:0;color:var(--ink)}
+.photo-search input::placeholder{color:#716979}
+.photo-search input::-webkit-search-cancel-button{display:none}
+.photo-search-clear{
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:32px;
+  height:32px;
+  padding:0;
+  border-radius:50%;
+}
+.photo-search-clear:hover,.photo-search-clear:focus-visible{background:#eee8f5}
+.photo-search-clear:focus-visible{outline:2px solid #8d7ca5;outline-offset:0}
+.team-photo-count{min-width:0}
+#empty-title,#team-gallery-results .empty h3{overflow-wrap:anywhere}
+@media(max-width:760px){.photo-search{flex-basis:100%;min-width:0}}
