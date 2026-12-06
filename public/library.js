@@ -15,3 +15,9 @@ export function getSourceViews(sources,collapsed=new Set()) {
     seen.add(s.id);return true;
   });
 }
+
+export function sortGalleryPhotos(photos, sort, filename, useDates = true) {
+  if (useDates) photos.sort((a, b) => (b.modifiedTime || '').localeCompare(a.modifiedTime || ''));
+  if (sort === 'name') return photos.sort((a, b) => filename(a).localeCompare(filename(b)));
+  return sort === 'oldest' ? photos.reverse() : photos;
+}

@@ -24,6 +24,37 @@ test('nonrecursive indexing never traverses child folders',async()=>{
  let calls=0;const get=async(path)=>{calls++;return path.startsWith('files/')?{id:root,mimeType:FOLDER_MIME}:{files:[{id:'subfolder_123',mimeType:FOLDER_MIME}]}};
  assert.equal((await indexFolder({rootId:root,recursive:false,get})).files.length,0);assert.equal(calls,2);
 });
+test('parallel indexing bounds sibling requests and preserves traversal order across pages', async () => {
+  const folders = ['folder_first', 'folder_second', 'folder_third'];
+  const pending = new Map();
+  const requests = [];
+  const get = async (path, params) => {
+    if (path.startsWith('files/')) return {id:root,name:'Root',mimeType:FOLDER_MIME};
+    if (params.q.includes(root)) return {files:folders.map(id => ({id,name:id,mimeType:FOLDER_MIME}))};
+    const folder = folders.find(id => params.q.includes(id));
+    const key = folder + (params.pageToken || '');
+    requests.push(key);
+    return new Promise(resolve => pending.set(key,resolve));
+  };
+  const photo = id => ({id,mimeType:'image/jpeg'});
+  const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+  const indexing = indexFolder({rootId:root,recursive:true,get,parallelFolders:2});
+  await nextTurn();
+  assert.deepEqual(requests,folders.slice(0,2));
+  pending.get(folders[1])({files:[photo('second'),photo('shared')]});
+  pending.get(folders[0])({files:[photo('first')],nextPageToken:'next'});
+  await nextTurn();
+  assert.deepEqual(requests,[...folders.slice(0,2),folders[0]+'next']);
+  pending.get(folders[0]+'next')({files:[photo('shared')]});
+  await nextTurn();
+  assert.equal(requests.at(-1),folders[2]);
+  pending.get(folders[2])({files:[photo('third')]});
+
+  const result = await indexing;
+  assert.deepEqual(result.folders.map(folder => folder.id),[root,...folders]);
+  assert.deepEqual(result.files.map(file => file.id),['first','shared','second','third']);
+  assert.equal(result.files.find(file => file.id === 'shared').sourceFolderId,folders[1]);
+});
 test('failed or incomplete indexing does not return a partial library',async()=>{
  const get=async(path)=>path.startsWith('files/')?{id:root,mimeType:FOLDER_MIME}:{incompleteSearch:true,files:[{id:'photo1',mimeType:'image/jpeg'}]};
  await assert.rejects(indexFolder({rootId:root,recursive:true,get}),/incomplete search/);

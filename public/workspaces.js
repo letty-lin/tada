@@ -1,6 +1,6 @@
-import {getSourceViews,normalizeTags} from './library.js';
+import {getSourceViews,normalizeTags,sortGalleryPhotos} from './library.js';
 import {icon,hydrateIcons,folderNavIcon} from './icons.js';
-import {createPhotoSearch} from './photo-search.js';
+import {createPhotoControls} from './photo-controls.js';
 
 export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
@@ -8,17 +8,29 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
   const section = get('#team-page');
   const sidebar = get('#team-nav');
   const settingsButton = get('#settings');
+  const openingStatus = get('#workspace-opening');
   let workspace = null;
   let opening = 0;
+  let refreshing = 0;
   let view = 'photos';
   let visibleLimit = 48;
   let search = '';
+  const activeTags = new Set();
+  let sort = 'newest';
+  let compact = false;
   let collapsed = new Set();
   let previewIds = [];
-  const photoSearch = createPhotoSearch('team-search', value => {
-    search = value;
-    visibleLimit = 48;
-    if (!section.hidden && photoSearch.form.isConnected) renderGalleryResults();
+  const controls = createPhotoControls({
+    searchId:'team-search',
+    onSearch:value => {
+      search = value;
+      visibleLimit = 48;
+      if (!section.hidden && controls.element.isConnected) renderGalleryResults();
+    },
+    onTag:toggleTag,
+    onClearTags:() => {activeTags.clear(); updateTagFilter();},
+    onSort:value => {sort = value; renderGalleryResults();},
+    onDensity:value => {compact = value; renderGalleryResults();}
   });
 
   function apiWorkspace(id,action) {
@@ -45,21 +57,34 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
 
   async function openWorkspace(id) {
     const request = ++opening;
-    const next = await apiWorkspace(id);
-    if(request !== opening) return;
-    workspace = next;
-    view = 'photos';
-    visibleLimit = 48;
-    search = '';
-    photoSearch.reset();
-    collapsed = new Set();
-    render();
+    openingStatus.hidden = false;
+    openingStatus.textContent = 'Opening team workspace…';
+    try {
+      const next = await apiWorkspace(id);
+      if(request !== opening) return;
+      workspace = next;
+      view = 'photos';
+      visibleLimit = 48;
+      search = '';
+      activeTags.clear();
+      controls.search.reset();
+      controls.closeMenus();
+      collapsed = new Set();
+      render();
+      return true;
+    } catch(error) {
+      if (request === opening) throw error;
+    } finally {
+      if (request === opening) openingStatus.hidden = true;
+    }
   }
 
   async function refreshWorkspace(id = workspace.id) {
-    const request = ++opening;
+    if (!openingStatus.hidden) return;
+    const currentOpening = opening;
+    const request = ++refreshing;
     const next = await apiWorkspace(id);
-    if(request !== opening) return;
+    if(request !== refreshing || opening !== currentOpening || workspace?.id !== id) return;
     workspace = next;
     render();
   }
@@ -108,6 +133,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     if(destination === 'create') return create();
     if(destination === 'personal') {
       opening++;
+      openingStatus.hidden = true;
       workspace = null;
       renderPersonal();
       return;
@@ -142,7 +168,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
       '<label class="field-label" for="team-name">Workspace name</label><input class="modal-input" id="team-name" autocomplete="off" maxlength="80" required autofocus>',
       'Create workspace',modalTask(async () => {
         const result = await apiWorkspace('',{name:get('#team-name').value});
-        await openWorkspace(result.id);
+        if (!await openWorkspace(result.id)) return;
         view = 'settings';
         closeModal();
         render();
@@ -191,14 +217,17 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
       ${workspace.collections.map(item => navButton('collection:'+item.id,item.name,'collection',item.ids.length)).join('')}`;
 
     const isSettings = view === 'settings';
-    const searchInputFocused = document.activeElement === photoSearch.input;
+    const searchInputFocused = document.activeElement === controls.search.input;
     section.innerHTML = `${isDemo() ? '<p class="team-demo-note">Demo · Sample data. Changes reset when you reload the page.</p>' : ''}<section class="page-heading"><div><div class="eyebrow">TEAM WORKSPACE</div><h1>${esc(title)}</h1>
       <p>${esc(workspace.name)} · ${esc(roleLabel(workspace.role))}</p></div></section>
-      ${isSettings ? settingsMarkup() : galleryMarkup()}`;
+      ${isSettings ? settingsMarkup() : galleryMarkup(title)}`;
     if (!isSettings) {
-      get('#team-photo-toolbar').prepend(photoSearch.form);
+      get('#team-photo-controls').append(controls.element);
+      const tags = workspaceTags();
+      for (const tag of activeTags) if (!tags.includes(tag)) activeTags.delete(tag);
+      controls.setTags(tags,activeTags);
       renderGalleryResults();
-      if (searchInputFocused) photoSearch.input.focus({preventScroll:true});
+      if (searchInputFocused) controls.search.input.focus({preventScroll:true});
     }
     hydrateIcons(section);
     hydrateIcons(sidebar);
@@ -210,30 +239,45 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
       ? getSourceViews(workspace.sources).find(item => 'folder:' + item.id === view)
       : workspace.collections.find(item => 'collection:' + item.id === view);
     const ids = filter ? new Set(filter.ids) : null;
-    const candidates = ids ? workspace.photos.filter(photo => ids.has(photo.id)) : workspace.photos;
     const term = search.toLowerCase();
-    return term ? candidates.filter(photo => [photo.name,...photo.tags].some(value => value.toLowerCase().includes(term))) : candidates;
+    const photos = workspace.photos.filter(photo => (!ids || ids.has(photo.id)) &&
+      (!activeTags.size || photo.tags.some(tag => activeTags.has(tag))) &&
+      (!term || [photo.name,...photo.tags].some(value => value.toLowerCase().includes(term))));
+    return sortGalleryPhotos(photos,sort,photo => photo.name);
   }
 
-  function galleryMarkup() {
+  const workspaceTags = () => [...new Set(workspace.photos.flatMap(photo => photo.tags))].sort();
+
+  function updateTagFilter() {
+    visibleLimit = 48;
+    controls.setTags(workspaceTags(),activeTags);
+    renderGalleryResults();
+  }
+
+  function toggleTag(tag) {
+    if (activeTags.has(tag)) activeTags.delete(tag);
+    else activeTags.add(tag);
+    updateTagFilter();
+  }
+
+  function galleryMarkup(title) {
     const hiddenCount = Array.isArray(workspace.unavailableSources) ? workspace.unavailableSources.length : workspace.unavailableSources;
-    return `<div class="team-toolbar photo-toolbar" id="team-photo-toolbar">
-      <button type="button" data-team-action="refresh" class="filter-button">${icon('refresh')} Refresh folders</button>
-      ${canEdit() ? '<button type="button" data-team-action="collection" class="filter-button">New collection</button>' : ''}
-      <span class="team-photo-count"><span id="team-photo-count" role="status"></span> · Shared tags and collections</span></div>
+    return `<section class="library-section"><div class="library-heading"><div><h2>${esc(title)}</h2><span class="photo-result-count" id="team-photo-count" role="status"></span></div><div class="library-actions"><span class="live-dot"></span><span>Google Drive</span></div></div>
+      <div id="team-photo-controls"></div>
       ${hiddenCount ? '<p class="settings-note">Some folders are unavailable to your Google account. Ask for access in Drive.</p>' : ''}
-      <div id="team-gallery-results"></div>`;
+      <div id="team-gallery-results"></div></section>`;
   }
 
   function renderGalleryResults() {
     const photos = galleryPhotos();
     get('#team-photo-count').textContent = `${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}`;
-    get('#team-gallery-results').innerHTML = `<div class="gallery">${photos.slice(0,visibleLimit).map(photo => `<article class="photo-card">
+    const emptyTitle = search ? `No photos match “${esc(search)}”` : activeTags.size ? 'No photos match the selected tags' : 'No photos here yet';
+    get('#team-gallery-results').innerHTML = `<div class="gallery${compact ? ' compact' : ''}">${photos.slice(0,visibleLimit).map(photo => `<article class="photo-card">
         <button type="button" class="photo-frame team-photo" data-team-photo="${esc(photo.id)}" aria-label="Open ${esc(photo.name)}"><img src="${media(photo.id,'thumbnail')}" alt="" loading="lazy"></button>
         <div class="photo-info"><div class="photo-title-row"><strong>${esc(photo.name)}</strong></div><div class="photo-tags">${photo.tags.map(tag => `<span class="tag">${esc(tag)}</span>`).join('')}</div></div>
         </article>`).join('')}</div>
       ${photos.length > visibleLimit ? '<button type="button" data-team-action="more" class="filter-button">Load more photos</button>' : ''}
-      ${photos.length ? '' : `<div class="empty"><h3>${search ? `No photos match “${esc(search)}”` : 'No photos here yet'}</h3>${search ? '<p>Try a different filename or tag.</p>' : ''}</div>`}`;
+      ${photos.length ? '' : `<div class="empty"><h3>${emptyTitle}</h3>${search || activeTags.size ? '<p>Try a different filename or tag.</p>' : ''}</div>`}`;
   }
 
   function settingsMarkup() {
@@ -278,6 +322,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
         closeModal();
         if(workspace?.id === id) {
           opening++;
+          openingStatus.hidden = true;
           workspace = null;
           renderPersonal();
         }
@@ -289,7 +334,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     modal('Restore workspace','Members will regain access to the workspace when you restore it.',
       '', 'Restore workspace',modalTask(async () => {
         await apiWorkspace(id,{action:'restore-workspace'});
-        await openWorkspace(id);
+        if (!await openWorkspace(id)) return;
         view = 'settings';
         closeModal();
         render();
@@ -485,13 +530,6 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
     get('main').scrollTo({top:0});
   };
   const actions = {
-    refresh: async target => {
-      target.disabled = true;
-      try {await refreshWorkspace(); toast('Folders refreshed.');}
-      catch(error) {toast(error.message);}
-      finally {target.disabled = false;}
-    },
-    collection:createCollection,
     'add-folder':addFolder,
     rename:renameWorkspace,
     archive:archiveWorkspace,
@@ -509,7 +547,7 @@ export function createWorkspaceUI({api,isDemo,esc,modal,closeModal,toast,renderP
   };
 
   async function openDemo(id) {
-    await openWorkspace(id);
+    if (!await openWorkspace(id)) return;
     view = 'settings';
     render();
   }

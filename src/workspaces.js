@@ -63,11 +63,11 @@ const folderMetadata = (get,id) => get(`files/${id}`,{
   supportsAllDrives:'true'
 });
 
-async function visibleSources(workspace,get) {
+async function visibleSources(workspace,get,parallelFolders=1) {
   const sources = [];
   for(const binding of workspace.sources) {
     try {
-      const result = await indexFolder({rootId:binding.id,recursive:binding.recursive,get});
+      const result = await indexFolder({rootId:binding.id,recursive:binding.recursive,get,parallelFolders});
       sources.push({binding,name:result.folder.name,folders:result.folders,files:result.files});
     } catch(error) {
       if(!driveDenied(error)) throw error;
@@ -205,7 +205,7 @@ export function workspaceService(store,user,get) {
     async view(id) {
       const workspace = await read(id);
       requireRole(workspace,user);
-      const indexed = await visibleSources(workspace,get);
+      const indexed = await visibleSources(workspace,get,4);
       return teamView(await read(id),user,indexed);
     },
 

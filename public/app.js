@@ -1,8 +1,8 @@
 import {createWorkspaceDemo} from './workspace-demo.js';
 import {createWorkspaceUI} from './workspaces.js';
-import {createPhotoSearch} from './photo-search.js';
+import {createPhotoControls} from './photo-controls.js';
 import {icon,hydrateIcons,folderNavIcon} from "./icons.js";
-import {mergePhotos,normalizeTags,getSourceViews} from "./library.js";
+import {mergePhotos,normalizeTags,getSourceViews,sortGalleryPhotos} from "./library.js";
 const $ = (s) => document.querySelector(s);
 const imageUrl = photo => `/api/drive/files/${encodeURIComponent(photo.driveId)}/thumbnail`;
 let driveStatus={configured:false,connected:false}, live=false, driveBusy=false;
@@ -26,7 +26,14 @@ function save(){
 function toast(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').hidden=false;toastTimer=setTimeout(()=>$('#toast').hidden=true,4200)}
 function sourceViews(){return getSourceViews(sources)}
 function collection(){return collections.find(c=>c.id===activeCollection)}
-function filtered(){const term=query.toLowerCase();const available=new Set(sources.flatMap(s=>s.ids));let result=photos.filter(p=>(!live||available.has(p.id))&&(!activeFolder||sourceViews().find(s=>s.id===activeFolder)?.ids.includes(p.id))&&(!activeCollection||collection()?.ids.includes(p.id))&&(!activeTags.size||p.tags.some(t=>activeTags.has(t)))&&(!term||[p.filename,...p.tags].some(value=>value.toLowerCase().includes(term))));if(live)result.sort((a,b)=>(b.modifiedTime||'').localeCompare(a.modifiedTime||''));if(sort==='oldest')result.reverse();if(sort==='name')result.sort((a,b)=>a.filename.localeCompare(b.filename));return result}
+function filtered(){
+ const term=query.toLowerCase();
+ const available=new Set(sources.flatMap(s=>s.ids));
+ const folderIds=activeFolder?new Set(sourceViews().find(s=>s.id===activeFolder)?.ids):null;
+ const collectionIds=activeCollection?new Set(collection()?.ids):null;
+ const results=photos.filter(p=>(!live||available.has(p.id))&&(!folderIds||folderIds.has(p.id))&&(!collectionIds||collectionIds.has(p.id))&&(!activeTags.size||p.tags.some(t=>activeTags.has(t)))&&(!term||[p.filename,...p.tags].some(value=>value.toLowerCase().includes(term))));
+ return sortGalleryPhotos(results,sort,photo=>photo.filename,live);
+}
 function navigate(folder=null,id=null){activeFolder=folder;activeCollection=id;location.hash='library';selected.clear();limit=48;render();$('main').scrollTo({top:0,behavior:'smooth'})}
 function renderNav(){
  $('#all-photos').classList.toggle('active',!activeFolder&&!activeCollection);
@@ -41,7 +48,11 @@ function renderNav(){
  $('#collection-settings').hidden=!activeCollection;
  ['#new-collection-side'].forEach(s=>$(s).hidden=!live||!!activeCollection);
 }
-function renderTags(){$('#filter-tags').innerHTML=allTags().map(t=>`<button class="tag-choice ${activeTags.has(t)?'active':''}" aria-pressed="${activeTags.has(t)}" data-filter-tag="${esc(t)}">${esc(t)}</button>`).join('');$('#tag-filter-count').textContent=activeTags.size||'';$('#tag-filter').setAttribute('aria-expanded',String(!$('#filter-panel').hidden))}
+function renderTags(){personalControls.setTags(allTags(),activeTags)}
+function toggleTag(tag){
+ activeTags.has(tag)?activeTags.delete(tag):activeTags.add(tag);
+ limit=48;renderTags();renderGallery();
+}
 function renderGallery(){const results=filtered(),visible=results.slice(0,limit);
  $('#result-count').textContent=`${results.length} ${results.length===1?'photo':'photos'}`;
  $('#gallery').classList.toggle('compact',compact);
@@ -50,7 +61,8 @@ function renderGallery(){const results=filtered(),visible=results.slice(0,limit)
  $('#empty-title').textContent=query?`No photos match “${query}”`:'No photos here yet';
  $('#empty-description').textContent=query?'Try a different filename or tag.':'Try another search or add photos from All photos.';
  $('#clear-filters').hidden=!!query;
- $('#filter-summary').textContent=activeTags.size?`Tags: ${[...activeTags].join(' · ')}`:query?`Results for “${query}”`:'A fresh perspective, in every folder.';
+ $('#filter-summary').hidden=!activeTags.size&&!query;
+ $('#filter-summary').textContent=activeTags.size?`Tags: ${[...activeTags].join(' · ')}`:query?`Results for “${query}”`:'';
  renderSelection();
 }
 function renderSelection(){const visible=filtered().slice(0,limit);const n=visible.filter(p=>selected.has(p.id)).length;$('#select-all').checked=!!visible.length&&n===visible.length;$('#select-all').indeterminate=n>0&&n<visible.length;$('#selection-bar').hidden=!selected.size;$('#selection-count').textContent=`${selected.size} selected`;$('#remove-from-collection').hidden=!activeCollection;$('#select-label').textContent=n===visible.length&&visible.length?'All visible photos selected':'Select visible photos';document.querySelectorAll('[data-select]').forEach(el=>{el.checked=selected.has(el.dataset.select);el.closest('.photo-card').classList.toggle('selected',el.checked)})}
@@ -109,18 +121,23 @@ function renderSettings(tab){
 function connectionsMarkup(){return realConnectionsMarkup()}
 function bindConnections(){bindRealConnections()}
 window.addEventListener('hashchange',render);
-document.addEventListener('click',e=>{const folder=e.target.closest('[data-folder]');if(folder){if(folder.hasAttribute('data-folder-toggle')){const id=folder.dataset.folder;collapsedSources.has(id)?collapsedSources.delete(id):collapsedSources.add(id);saveFolderExpansion()}navigate(folder.dataset.folder)}const col=e.target.closest('[data-collection]');if(col)navigate(null,col.dataset.collection);const tag=e.target.closest('[data-filter-tag]');if(tag){const t=tag.dataset.filterTag;activeTags.has(t)?activeTags.delete(t):activeTags.add(t);limit=48;renderTags();renderGallery()}const frame=e.target.closest('[data-preview]');if(frame&&!e.target.matches('[data-select]'))preview(frame.dataset.preview)});
+document.addEventListener('click',e=>{const folder=e.target.closest('[data-folder]');if(folder){if(folder.hasAttribute('data-folder-toggle')){const id=folder.dataset.folder;collapsedSources.has(id)?collapsedSources.delete(id):collapsedSources.add(id);saveFolderExpansion()}navigate(folder.dataset.folder)}const col=e.target.closest('[data-collection]');if(col)navigate(null,col.dataset.collection);const tag=e.target.closest('[data-filter-tag]');if(tag)toggleTag(tag.dataset.filterTag);const frame=e.target.closest('[data-preview]');if(frame&&!e.target.matches('[data-select]'))preview(frame.dataset.preview)});
 $('#gallery').addEventListener('change',e=>{if(e.target.matches('[data-select]')){const id=e.target.dataset.select;e.target.checked?selected.add(id):selected.delete(id);renderSelection()}});
 $('#gallery').addEventListener('keydown',e=>{if(e.target.matches('[data-preview]')&&['Enter',' '].includes(e.key)){e.preventDefault();preview(e.target.dataset.preview)}});
 $('#all-photos').onclick=()=>navigate();$('.brand').onclick=e=>{e.preventDefault();navigate()};
 ['#new-collection-side'].forEach(s=>$(s).onclick=()=>newCollection());
-const personalPhotoSearch=createPhotoSearch('search',value=>{query=value;limit=48;renderGallery()});
-$('#personal-photo-toolbar').prepend(personalPhotoSearch.form);
-$('#tag-filter').onclick=()=>{$('#filter-panel').hidden=!$('#filter-panel').hidden;renderTags()};$('#clear-tags').onclick=()=>{activeTags.clear();renderTags();renderGallery()};
-$('#comfortable').onclick=()=>{compact=false;$('#comfortable').classList.add('active');$('#compact').classList.remove('active');renderGallery()};$('#compact').onclick=()=>{compact=true;$('#compact').classList.add('active');$('#comfortable').classList.remove('active');renderGallery()};
+const personalControls=createPhotoControls({
+ searchId:'search',
+ onSearch:value=>{query=value;limit=48;renderGallery()},
+ onTag:toggleTag,
+ onClearTags:()=>{activeTags.clear();renderTags();renderGallery()},
+ onSort:value=>{sort=value;renderGallery()},
+ onDensity:value=>{compact=value;renderGallery()}
+});
+$('#personal-photo-controls').append(personalControls.element);
 $('#select-all').onchange=e=>{filtered().slice(0,limit).forEach(p=>e.target.checked?selected.add(p.id):selected.delete(p.id));renderSelection()};$('#clear-selection').onclick=()=>{selected.clear();renderSelection()};
 $('#load-more').onclick=()=>{limit+=48;renderGallery()};$('#bulk-tags').onclick=bulkTags;$('#add-to-collection').onclick=addToCollection;
-$('#clear-filters').onclick=()=>{query='';personalPhotoSearch.reset();activeTags.clear();navigate()};
+$('#clear-filters').onclick=()=>{query='';personalControls.search.reset();activeTags.clear();navigate()};
 $('#settings').onclick=()=>{if(!teamUI.settings())openSettings()};
 $('#collection-settings').onclick=()=>openSettings('collections');
 $('#remove-from-collection').onclick=()=>{const c=collection();const n=selected.size;c.ids=c.ids.filter(id=>!selected.has(id));selected.clear();save();render();toast(`${n} photos removed from this collection. Originals kept.`)};
@@ -180,13 +197,3 @@ bootstrap();
 function storageMarkup(){return `<section class="settings-content">${saveFailed?`<p class="storage-error" role="alert">${esc(lastSaveError)} Your latest changes have not been saved to the database.</p>`:''}<div class="storage-card"><div class="storage-card-icon">${icon('database',24)}</div><div><h2>${live?'Your library has a home':'Library storage'}</h2><p>Tags, Collections, and source folders are saved in the TADA database, under your Google account. Your photo originals stay in Drive.</p><p>Clearing cookies or browser storage may sign you out. Sign in with the same Google account to restore your saved library.</p><p class="settings-note">${driveStatus.storage==='hosted'?'Your library is saved securely online and follows your Google account.':'This local preview saves its database on the computer running Studio.'}</p></div></div>${live?`<div class="storage-actions"><a class="primary" href="/api/library/export" download>${icon('download',16)} Download library backup</a><button id="reload-library" class="filter-button">${icon('refresh',16)} Reload from database</button></div><p class="settings-note">The backup includes your organization and photo metadata, not image files or Google credentials. Keep a copy somewhere safe.</p>`:'<p class="settings-note">Connect Google Drive to start saving your library. Each account starts with its own empty library.</p>'}</section>`}
 function bindStorage(){if($('#reload-library'))$('#reload-library').onclick=()=>{modal('Reload saved library?','This reloads the saved tags, collections, and source folders. Any unsaved changes in this tab will be discarded.','','Reload library',async()=>{await saveQueue;closeModal();location.reload()})}}
 $('#save-status').onclick=()=>openSettings('storage');
-function closeSort(){const menu=$('#sort-menu');menu.hidden=true;$('#sort-trigger').setAttribute('aria-expanded','false')}
-function openSort(){closeTagPanel();$('#sort-menu').hidden=false;$('#sort-trigger').setAttribute('aria-expanded','true')}
-function closeTagPanel(){$('#filter-panel').hidden=true;$('#tag-filter').setAttribute('aria-expanded','false')}
-$('#sort-trigger').onclick=()=>$('#sort-menu').hidden?openSort():closeSort();
-document.querySelectorAll('[data-sort]').forEach(button=>button.onclick=()=>{sort=button.dataset.sort;$('#sort-label').textContent=button.childNodes[0].textContent;document.querySelectorAll('[data-sort]').forEach(b=>b.setAttribute('aria-checked',String(b===button)));closeSort();renderGallery();$('#sort-trigger').focus()});
-$('#sort-trigger').onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();openSort();$('#sort-menu button').focus()}};
-$('#sort-menu').onkeydown=e=>{const items=[...document.querySelectorAll('#sort-menu button')],index=items.indexOf(document.activeElement);if(e.key==='Escape'){closeSort();$('#sort-trigger').focus()}if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?items.length-1:(index+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;items[next].focus()}};
-document.addEventListener('click',e=>{if(!e.target.closest('.menu-root'))closeSort();if(!e.target.closest('#tag-filter,#filter-panel'))closeTagPanel()});
-$('#tag-filter').onclick=()=>{closeSort();$('#filter-panel').hidden=!$('#filter-panel').hidden;renderTags()};
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeSort();closeTagPanel()}});

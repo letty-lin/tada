@@ -17,27 +17,47 @@ export function mergePhotos(existing, incoming) {
   for (const p of incoming) map.set(p.id, {...p, tags: map.get(p.id)?.tags || []});
   return [...map.values()];
 }
-export async function indexFolder({rootId, recursive, get, maxFiles=10000, maxFolders=500}) {
+export async function indexFolder({rootId, recursive, get, maxFiles=10000, maxFolders=500, parallelFolders=1}) {
   const root = await get(`files/${fileId(rootId)}`, {fields:'id,name,mimeType,trashed',supportsAllDrives:'true'});
   if (root.trashed) throw Object.assign(new Error('This Drive folder is in the trash.'),{status:404});
   if (root.mimeType !== FOLDER_MIME) throw new Error('Choose a folder, not a file.');
   const pending=[{id:root.id,name:root.name,path:root.name}], visited=new Set(), files=new Map(), folders=[];
-  while(pending.length) {
-    const folder=pending.shift(); if(visited.has(folder.id))continue;
-    visited.add(folder.id);
-    folders.push(folder);
-    if(visited.size>maxFolders)throw new Error('This source has too many subfolders. Add a smaller folder.');
+  const batchSize = Math.max(1, Math.trunc(parallelFolders) || 1);
+  async function readFolder(folder) {
+    const children = [];
+    const photos = new Map();
     let token;
     do {
       const page=await get('files',{q:parentQuery(folder.id),fields:`nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,pageSize:'1000',includeItemsFromAllDrives:'true',supportsAllDrives:'true',...(token?{pageToken:token}:{})});
       if(page.incompleteSearch)throw new Error('Google returned an incomplete search. Choose a smaller folder and try again.');
       for(const file of page.files||[]) {
-        if(file.mimeType===FOLDER_MIME&&recursive)pending.push({id:file.id,parentId:folder.id,name:file.name,path:`${folder.path} / ${file.name}`});
-        if(file.mimeType?.startsWith('image/'))files.set(file.id,{...file,sourcePath:folder.path,sourceFolderId:folder.id});
-        if(files.size>maxFiles)throw new Error('This source exceeds 10,000 photos. Add smaller folders.');
+        if(file.mimeType===FOLDER_MIME&&recursive)children.push({id:file.id,parentId:folder.id,name:file.name,path:`${folder.path} / ${file.name}`});
+        if(file.mimeType?.startsWith('image/'))photos.set(file.id,{...file,sourcePath:folder.path,sourceFolderId:folder.id});
+        if(photos.size>maxFiles)throw new Error('This source exceeds 10,000 photos. Add smaller folders.');
       }
       token=page.nextPageToken;
     } while(token);
+    return {children,photos};
+  }
+
+  while(pending.length) {
+    const batch = [];
+    while (pending.length && batch.length < batchSize) {
+      const folder = pending.shift();
+      if (visited.has(folder.id)) continue;
+      visited.add(folder.id);
+      if (visited.size > maxFolders) throw new Error('This source has too many subfolders. Add a smaller folder.');
+      folders.push(folder);
+      batch.push(folder);
+    }
+    // Each folder's pages stay sequential. Merge sibling results in traversal order.
+    for (const {children, photos} of await Promise.all(batch.map(readFolder))) {
+      for (const child of children) pending.push(child);
+      for (const [id, photo] of photos) {
+        files.set(id, photo);
+        if (files.size > maxFiles) throw new Error('This source exceeds 10,000 photos. Add smaller folders.');
+      }
+    }
   }
   return {folder:root,folders,files:[...files.values()]};
 }
