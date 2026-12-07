@@ -2,7 +2,7 @@ import {createWorkspaceDemo} from './workspace-demo.js';
 import {createWorkspaceUI} from './workspaces.js';
 import {downloadPhotos} from './downloads.js';
 import {openCollectionDialog} from './collection-dialog.js';
-import {driveConnectionCard,sourceFolderRow} from './settings-ui.js';
+import {driveConnectionCard,driveSettingsHeading,sourceFolderRow} from './settings-ui.js';
 import {createPhotoControls} from './photo-controls.js';
 import {icon,hydrateIcons} from "./icons.js";
 import {mergePhotos,normalizeTags,getSourceViews,getFolderTree,sortGalleryPhotos} from "./library.js";
@@ -219,7 +219,7 @@ function realConnectionsMarkup(){
   description:`${source.syncedAt?'Updated '+new Date(source.syncedAt).toLocaleString():'Not yet refreshed'} · ${source.recursive?'Includes subfolders':'This folder only'}`,
   actions:`<button data-refresh-source="${esc(source.id)}">${icon('refresh',15)} Refresh</button><button data-view-drive="${esc(source.id)}">View photos ${icon('arrow-up-right',14)}</button><button data-unlink-drive="${esc(source.id)}" class="delete-setting">${icon('trash',14)} Remove</button>`
  })).join(''):'';
- return `<section class="settings-content"><div class="source-intro"><div><h2>Google Drive</h2><p class="settings-note">Keep your folder structure. Curate your next post here.</p></div><span class="source-demo-badge">READ ONLY</span></div>${card}
+ return `<section class="settings-content">${driveSettingsHeading('Choose which Drive folders appear in your library.',esc)}${card}
  ${!driveStatus.configured?'<div class="setup-card"><h3>Google Drive setup</h3><p>The connection is built and ready for your Google app credentials. Follow the setup guide in the project to enable sign-in.</p><p>Your photos remain private. TADA requests read-only access and never moves, renames, or deletes Drive files.</p></div>':''}<div id="drive-picker" class="demo-folder-picker" hidden><h3>Add a source folder</h3><p>Paste a folder link, or choose from the folders available to your Google account.</p><label class="field-label" for="drive-folder-input">Google Drive folder link or ID</label><input id="drive-folder-input" class="modal-input" placeholder="https://drive.google.com/drive/folders/…"><label><input id="include-subfolders" type="checkbox" checked> Include subfolders</label><div id="drive-folder-list"></div><button id="more-drive-folders" hidden>More folders ↓</button><div class="picker-actions"><button id="cancel-drive-folder">Cancel</button><button id="import-drive-folder" class="primary">Add folder</button></div><p id="drive-error" class="inline-error" role="alert"></p></div>${folders}</section>`;
 }
 function bindRealConnections(){

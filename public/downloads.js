@@ -87,10 +87,14 @@ export async function downloadPhotos(photos, load) {
     }
   }
   const blob = files.length === 1 ? files[0].blob : await photoZip(files);
+  saveDownload(blob,files.length === 1 ? safeFilename(files[0].name) : 'TADA originals.zip');
+}
+
+export function saveDownload(blob,filename) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = files.length === 1 ? safeFilename(files[0].name) : 'TADA originals.zip';
+  link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();

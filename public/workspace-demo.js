@@ -71,6 +71,32 @@ export function createWorkspaceDemo() {
         if(!input.name.trim()) throw new Error('Enter a collection name.');
         team.collections.push({id:crypto.randomUUID(),name:input.name.trim(),ids:[]});
         break;
+      case 'rename-collection':
+      case 'delete-collection': {
+        const collection = team.collections.find(item => item.id === input.collectionId);
+        if (!collection) throw new Error('That collection is unavailable.');
+        if (input.action === 'delete-collection') team.collections = team.collections.filter(item => item !== collection);
+        else {
+          if (team.collections.some(item => item !== collection && item.name.toLowerCase() === input.name.toLowerCase())) {
+            throw new Error('A collection with this name already exists.');
+          }
+          collection.name = input.name;
+        }
+        break;
+      }
+      case 'rename-tag':
+      case 'delete-tag': {
+        const same = value => value.toLowerCase() === input.tag.toLowerCase();
+        if (input.action === 'rename-tag' && !same(input.name) &&
+          team.photos.some(photo => photo.tags.some(tag => tag.toLowerCase() === input.name.toLowerCase()))) {
+          throw new Error('A tag with this name already exists.');
+        }
+        for (const photo of team.photos) {
+          photo.tags = input.action === 'delete-tag' ? photo.tags.filter(tag => !same(tag))
+            : [...new Set(photo.tags.map(tag => same(tag) ? input.name : tag))];
+        }
+        break;
+      }
       case 'edit-photos': {
         const picked = input.photoIds.map(photoId => team.photos.find(photo => photo.id === photoId));
         if (picked.some(photo => !photo)) throw new Error('Photo unavailable.');
@@ -102,6 +128,10 @@ export function createWorkspaceDemo() {
     const allowed = new Set(result.sources.flatMap(source => source.ids));
     result.photos = result.photos.filter(photo => allowed.has(photo.id));
     result.collections.forEach(collection => {collection.ids = collection.ids.filter(id => allowed.has(id));});
+    if (path.endsWith('/backup')) {
+      const {id,name,sources,photos,collections}=result;
+      return {schemaVersion:1,workspace:{id,name},sources,photos,collections};
+    }
     return result;
   }
 

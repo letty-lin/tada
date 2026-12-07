@@ -216,6 +216,37 @@ test('team workspaces share edits without granting Drive access or changing pers
   assert.equal(fallback.status,200);assert.equal(fallback.body,'original photo');
   assert.equal((await request(path+'/files/'+photoA+'/thumbnail',{cookie:outsider})).status,404);
   assert.equal((await requestJson('/api/library',owner)).data.data,null);
+  for (const cookie of [editor,viewer]) {
+   assert.equal((await request(path+'/backup',{cookie})).status,403);
+   for (const action of ['rename-tag','delete-tag','rename-collection','delete-collection']) {
+    assert.equal((await apply(cookie,{action,tag:'Batch',name:'Published',collectionId})).status,403);
+   }
+  }
+  assert.equal((await request(path+'/backup',{cookie:outsider})).status,404);
+  assert.equal((await apply(owner,{action:'rename-tag',tag:'Batch',name:'Selected'})).status,409);
+  driveAccess.owner.delete(folderB);
+  const backup=await request(path+'/backup',{cookie:owner});
+  assert.equal(backup.status,200);
+  assert.match(backup.headers['content-disposition'],/attachment.*tada-workspace-backup\.json/);
+  const exported=JSON.parse(backup.body);
+  assert.equal(exported.schemaVersion,1);
+  assert.deepEqual(exported.workspace,{id:created.data.id,name:'Marketing'});
+  assert.deepEqual(exported.photos.map(photo=>photo.id),[photoA]);
+  assert.deepEqual(exported.sources.map(source=>source.id),[folderA]);
+  assert.deepEqual(exported.collections[0].ids,[photoA]);
+  assert.doesNotMatch(backup.body,/Restricted|shared-photo-bb|shared-folder-b|@example.com/);
+  assert.equal((await apply(owner,{action:'rename-tag',tag:'batch',name:'Published'})).status,200);
+  driveAccess.owner.add(folderB);
+  assert.ok((await view(owner)).data.photos.every(photo=>photo.tags.includes('Published')));
+  assert.equal((await apply(owner,{action:'delete-tag',tag:'published'})).status,200);
+  assert.ok(!(await view(owner)).data.photos.some(photo=>photo.tags.includes('Published')));
+  assert.equal((await apply(owner,{action:'create-collection',name:'First draft'})).status,200);
+  const draft=(await view(owner)).data.collections.find(collection=>collection.name==='First draft');
+  assert.equal((await apply(owner,{action:'rename-collection',collectionId:draft.id,name:'november'})).status,409);
+  assert.equal((await apply(owner,{action:'rename-collection',collectionId:draft.id,name:'Ready'})).status,200);
+  assert.ok((await view(owner)).data.collections.some(collection=>collection.name==='Ready'));
+  assert.equal((await apply(owner,{action:'delete-collection',collectionId:draft.id})).status,200);
+  assert.deepEqual((await view(owner)).data.collections.map(collection=>collection.id),[collectionId]);
   refreshed=true;
   const restrictedPreview=await request(path+'/files/'+newPhoto+'/thumbnail',{cookie:viewer});
   assert.match(restrictedPreview.body,/Preview unavailable/);

@@ -197,9 +197,15 @@ export async function handler(req,res){
         if(req.method === 'GET') return json(res,200,await service.list());
         if(req.method === 'POST') return json(res,201,await service.create(await body(req)));
       }
-      const match = path.match(/^\/api\/workspaces\/([a-f0-9-]{36})(?:\/files\/([\w-]+)\/(thumbnail|download))?$/);
+      const match = path.match(/^\/api\/workspaces\/([a-f0-9-]{36})(?:\/files\/([\w-]+)\/(thumbnail|download)|\/(backup))?$/);
       if(!match) return json(res,404,{error:'Workspace unavailable.'});
-      const [,id,photoId,kind] = match;
+      const [,id,photoId,kind,backup] = match;
+      if (backup) {
+        if (req.method !== 'GET') return json(res,405,{error:'Method not allowed.'});
+        const data = await service.backup(id);
+        res.setHeader('Content-Disposition','attachment; filename="tada-workspace-backup.json"');
+        return json(res,200,data);
+      }
       if(photoId && req.method === 'GET') {
         const photo = await service.photo(id,photoId);
         return await sendPhoto(s,res,photoId,kind,photo);

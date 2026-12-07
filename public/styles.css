@@ -250,3 +250,6 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 .settings-tabs .settings-tab:is(:hover,:focus-visible){background:transparent;color:var(--hover-ink)}
 .settings-tabs .settings-tab[aria-current=page]:is(:hover,:focus-visible){color:#30233f}
 @media(max-width:760px){.settings-tabs{gap:0 17px}}
+
+.collection-label button,.sidebar-compact .collection-label button{border-radius:50%}
+.team-management-section{margin-top:28px}

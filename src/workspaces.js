@@ -232,6 +232,16 @@ export function workspaceService(store,user,get) {
       return teamView(await read(id),user,indexed);
     },
 
+    async backup(id) {
+      const workspace = await read(id);
+      requireRole(workspace,user,admin);
+      const indexed = await visibleSources(workspace,get,4);
+      const current = await read(id);
+      requireRole(current,user,admin);
+      const {name,sources,photos,collections} = teamView(current,user,indexed);
+      return {schemaVersion:1,workspace:{id,name},sources,photos,collections};
+    },
+
     async photo(id,photoId) {
       const workspace = await read(id);
       requireRole(workspace,user);
@@ -245,7 +255,8 @@ export function workspaceService(store,user,get) {
     async change(id,input) {
       const workspace = await read(id);
       const action = input?.action;
-      const manage = ['set-member','add-source','remove-source','rename-workspace','archive-workspace','restore-workspace'].includes(action);
+      const manage = ['set-member','add-source','remove-source','rename-workspace','archive-workspace','restore-workspace',
+        'rename-tag','delete-tag','rename-collection','delete-collection'].includes(action);
       const allowed = manage ? admin : writeRoles;
       const restoring = action === 'restore-workspace';
       requireRole(workspace,user,allowed,restoring);
@@ -344,6 +355,45 @@ async function prepareOperation(workspace,user,input,get,store) {
         if(current.collections.some(collection => sameName(collection.name,name))) throw fail(409,'A collection with this name already exists.');
         if(current.collections.length >= 200) throw fail(409,'This workspace has reached the collection limit.');
         current.collections.push({id,name,ids:[]});
+      };
+    }
+    case 'rename-collection':
+    case 'delete-collection': {
+      const id = text(input.collectionId,80,'collection ID');
+      const renaming = input.action === 'rename-collection';
+      const name = renaming ? text(input.name,80,'collection name') : '';
+      return current => {
+        const collection = current.collections.find(item => item.id === id);
+        if (!collection) throw fail(404,'That collection is unavailable.');
+        if (renaming) {
+          if (current.collections.some(item => item.id !== id && sameName(item.name,name))) {
+            throw fail(409,'A collection with this name already exists.');
+          }
+          collection.name = name;
+        } else {
+          current.collections = current.collections.filter(item => item.id !== id);
+        }
+      };
+    }
+    case 'rename-tag':
+    case 'delete-tag': {
+      const tag = text(input.tag,80,'tag');
+      const renaming = input.action === 'rename-tag';
+      const name = renaming ? text(input.name,80,'tag name') : '';
+      if (renaming && name.includes(',')) throw fail(400,'Enter a tag name without commas.');
+      return current => {
+        const entries = Object.entries(current.tags);
+        const matching = entries.filter(([,tags]) => tags.some(value => sameName(value,tag)));
+        if (!matching.length) throw fail(404,'That tag is unavailable.');
+        if (renaming && !sameName(tag,name) && entries.some(([,tags]) => tags.some(value => sameName(value,name)))) {
+          throw fail(409,'A tag with this name already exists.');
+        }
+        for (const [id,tags] of matching) {
+          const next = renaming ? [...new Set(tags.map(value => sameName(value,tag) ? name : value))]
+            : tags.filter(value => !sameName(value,tag));
+          if (next.length) current.tags[id] = next;
+          else delete current.tags[id];
+        }
       };
     }
     case 'edit-photo': {

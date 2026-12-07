@@ -1,5 +1,9 @@
 import {icon} from './icons.js';
 
+export function driveSettingsHeading(description,esc) {
+  return `<div class="source-intro"><div><h2>Google Drive</h2><p class="settings-note">${esc(description)}</p></div><span class="source-demo-badge">READ ONLY</span></div>`;
+}
+
 export function driveConnectionCard({title,description,actions,esc}) {
   return `<div class="connection-account">
     <div class="connection-identity"><span class="drive-mark">${icon('drive',28)}</span><div><strong>${esc(title)}</strong><p>${esc(description)}</p></div></div>

@@ -1,9 +1,9 @@
 import {getSourceViews,getFolderTree,normalizeTags,sortGalleryPhotos} from './library.js';
 import {icon,hydrateIcons} from './icons.js';
 import {createPhotoControls} from './photo-controls.js';
-import {downloadPhotos} from './downloads.js';
+import {downloadPhotos,saveDownload} from './downloads.js';
 import {openCollectionDialog} from './collection-dialog.js';
-import {driveConnectionCard,sourceFolderRow} from './settings-ui.js';
+import {driveConnectionCard,driveSettingsHeading,sourceFolderRow} from './settings-ui.js';
 
 export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
@@ -25,6 +25,8 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   let refreshing = 0;
   let view = 'photos';
   let settingsTab = 'connections';
+  const folderRefreshes = new Set();
+  const backups = new Set();
   let visibleLimit = 48;
   let search = '';
   const activeTags = new Set();
@@ -485,37 +487,145 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   }
 
   function workspaceConnections() {
+    const sourceRefreshing=folderRefreshes.has(workspace.id);
     const card=driveConnectionCard({esc,title:'Shared workspace folders',description:'Members use their own Google Drive access.',
       actions:isAdmin()?`<button type="button" class="primary" data-team-action="add-folder">${icon('plus',17)} Add folder</button>`:''
     });
     const removeButton=id=>isAdmin()?`<button type="button" class="delete-setting" data-team-remove-source="${esc(id)}">${icon('trash',14)} Remove</button>`:'';
     const available=workspace.sources.map(source=>sourceFolderRow({esc,name:source.name,count:source.ids.length,
-      description:source.recursive?'Includes subfolders':'This folder only',actions:removeButton(source.id)
+      description:source.recursive?'Includes subfolders':'This folder only',
+      actions:`<button type="button" data-team-action="refresh-folders" ${sourceRefreshing?'disabled':''}>${icon('refresh',15)} Refresh</button><button type="button" data-team-action="view-folder" data-team-folder="${esc(source.id)}">View photos ${icon('arrow-up-right',14)}</button>${removeButton(source.id)}`
     }));
     const unavailable=isAdmin()?workspace.unavailableSources.map(id=>sourceFolderRow({esc,
       name:'Drive folder unavailable to your account',actions:removeButton(id)
     })):[];
-    return `<div class="source-intro"><h2>Google Drive</h2><span class="source-demo-badge">READ ONLY</span></div>
+    return `${driveSettingsHeading('Manage the Drive folders that appear in this workspace.',esc)}
       ${card}${[...available,...unavailable].join('')}`;
   }
 
-  function workspaceGeneral() {
-    return `<h2>General</h2><div class="team-row"><div><small>Workspace name</small><strong>${esc(workspace.name)}</strong></div>
-      <button type="button" class="filter-button" data-team-action="rename">Rename</button></div>
-      <button type="button" class="filter-button" data-team-action="archive">Archive workspace</button>`;
+  async function refreshFolders(button) {
+    const destination=workspace.id;
+    if(folderRefreshes.has(destination))return;
+    folderRefreshes.add(destination);
+    const buttons=section.querySelectorAll('[data-team-action="refresh-folders"]');
+    buttons.forEach(control=>{control.disabled=true;});
+    button.textContent='Refreshing…';
+    try {
+      await refreshWorkspace(destination);
+      if (workspace?.id===destination && !pendingWorkspace) toast('Drive folders refreshed.');
+    } catch(error) {
+      toast(error.message);
+    } finally {
+      folderRefreshes.delete(destination);
+      if (workspace?.id===destination && !pendingWorkspace && view==='settings' && settingsTab==='connections') render();
+    }
   }
 
-  function workspaceMembers() {
-    return `<h2>Members &amp; roles</h2><p class="settings-note">Roles control access to this TADA workspace. Share each folder with members in Google Drive so they can see its photos.</p>
+  function workspaceManagement() {
+    return `<section aria-labelledby="team-workspace-name"><h2 id="team-workspace-name">Workspace name</h2>
+      <div class="team-row"><strong>${esc(workspace.name)}</strong><button type="button" class="filter-button" data-team-action="rename">Rename</button></div></section>
+      <section class="team-management-section" aria-labelledby="team-workspace-members"><h2 id="team-workspace-members">Members &amp; roles</h2>
+      <p class="settings-note">Share the source folders with members in Google Drive so they can see their photos.</p>
       <div class="team-row"><span>${esc(workspace.ownerEmail)}</span><strong>Administrator</strong></div>
       ${workspace.members.map(member=>`<div class="team-row"><span>${esc(member.email)}<small>${esc(roleLabel(member.role))}</small></span>
         <button type="button" class="filter-button" data-team-member="${esc(member.email)}">Edit access</button></div>`).join('')}
-      <button type="button" class="primary" data-team-action="invite">Invite member</button>`;
+      <button type="button" class="primary" data-team-action="invite">Invite member</button></section>
+      <div class="team-management-section"><button type="button" class="filter-button delete-setting" data-team-action="archive">Archive workspace</button></div>`;
+  }
+
+  function organizationRows(kind) {
+    if (kind==='collection') return workspace.collections.map(({id,name,ids})=>({key:id,name,count:ids.length}));
+    const counts = new Map();
+    for (const photo of workspace.photos) {
+      for (const tag of normalizeTags(photo.tags)) {
+        const key=tag.toLowerCase();
+        const entry=counts.get(key) || {key:tag,name:tag,count:0};
+        entry.count++;
+        counts.set(key,entry);
+      }
+    }
+    return [...counts.values()].sort((a,b)=>a.name.localeCompare(b.name));
+  }
+
+  function workspaceOrganization(kind) {
+    const admin=isAdmin();
+    const rows=organizationRows(kind);
+    if (!rows.length) return `<p class="settings-note">${kind==='collection'?'No collections yet.':'No tags in the visible photos.'}</p>`;
+    return `<div class="settings-list">${rows.map((row,index)=>`<div class="settings-row"><div class="settings-row-name">
+      ${admin?`<input id="team-setting-name-${index}" value="${esc(row.name)}" maxlength="80" aria-label="${esc(row.name)} name">`:`<strong>${esc(row.name)}</strong>`}
+      <small>${row.count} visible ${row.count===1?'photo':'photos'}</small></div>
+      ${admin?`<button type="button" data-team-action="rename-item" data-team-index="${index}" aria-label="Save ${esc(row.name)}">${icon('check',15)} Save</button>
+      <button type="button" class="delete-setting" data-team-action="delete-item" data-team-index="${index}" aria-label="Delete ${esc(row.name)}">${icon('trash',15)} Delete</button>`:''}</div>`).join('')}</div>
+      <p id="team-settings-error" class="inline-error" role="alert"></p>`;
+  }
+
+  async function renameOrganizationItem(button) {
+    const kind=settingsTab==='tags'?'tag':'collection';
+    const index=Number(button.dataset.teamIndex);
+    const row=organizationRows(kind)[index];
+    const name=get(`#team-setting-name-${index}`).value.trim();
+    const error=get('#team-settings-error');
+    if (!name || kind==='tag' && name.includes(',')) {
+      error.textContent=kind==='tag'?'Enter a tag name without commas.':'Enter a collection name.';
+      return;
+    }
+    const payload=kind==='tag'?{tag:row.key}:{collectionId:row.key};
+    button.disabled=true;
+    error.textContent='';
+    try {
+      await change({action:`rename-${kind}`,name,...payload});
+      toast(kind==='tag'?'Tag renamed.':'Collection renamed.');
+    } catch(problem) {
+      error.textContent=problem.message;
+    } finally {
+      button.disabled=false;
+    }
+  }
+
+  function deleteOrganizationItem(button) {
+    const kind=settingsTab==='tags'?'tag':'collection';
+    const row=organizationRows(kind)[Number(button.dataset.teamIndex)];
+    const scope=kind==='tag'?'The tag will be removed from every photo that uses it in this workspace.':
+      'Everyone in this workspace will lose the collection. Its photos and tags stay in the library.';
+    const payload=kind==='tag'?{tag:row.key}:{collectionId:row.key};
+    modal(`Delete this ${kind}?`,`“${row.name}” is associated with ${row.count} visible ${row.count===1?'photo':'photos'}. ${scope} Originals stay in Google Drive.`,
+      '',`Delete ${kind}`,modalTask(async()=>{
+        await change({action:`delete-${kind}`,...payload});
+        closeModal();
+        toast(kind==='tag'?'Tag deleted.':'Collection deleted.');
+      }),{danger:true});
+  }
+
+  function workspaceStorage() {
+    const backingUp=backups.has(workspace.id);
+    return `<div class="storage-card"><div class="storage-card-icon">${icon('database',24)}</div><div>
+      <h2>Workspace storage</h2><p>Folder connections, tags, and collections are saved with this workspace. Your originals stay in Google Drive.</p></div></div>
+      ${isAdmin()?`<div class="storage-actions"><button type="button" class="primary" data-team-action="backup" ${backingUp?'disabled':''}>${icon('download',16)} ${backingUp?'Preparing backup…':'Download workspace backup'}</button></div>
+        <p class="settings-note">The JSON includes the connected folders, photo references, tags, and collections available to your account.</p>`:
+        '<p class="settings-note">Workspace administrators can download a backup.</p>'}`;
+  }
+
+  async function downloadBackup(button) {
+    const id=workspace.id;
+    if(backups.has(id))return;
+    backups.add(id);
+    button.disabled=true;
+    button.textContent='Preparing backup…';
+    try {
+      const data=await api(`/api/workspaces/${encodeURIComponent(id)}/backup`);
+      saveDownload(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),'tada-workspace-backup.json');
+    } catch(error) {
+      toast(error.message);
+    } finally {
+      backups.delete(id);
+      if(workspace?.id===id && !pendingWorkspace && view==='settings' && settingsTab==='storage')render();
+    }
   }
 
   function settingsMarkup() {
-    const tabs=[['connections','Folder connections',workspaceConnections]];
-    if(isAdmin()) tabs.push(['general','General',workspaceGeneral],['members','Members & roles',workspaceMembers]);
+    const tabs=[['connections','Folder connections',workspaceConnections],['collections','Collections',()=>workspaceOrganization('collection')],
+      ['tags','Tags',()=>workspaceOrganization('tag')],['storage','Storage & backup',workspaceStorage]];
+    if(isAdmin()) tabs.push(['workspace','Workspace',workspaceManagement]);
     const current=tabs.find(([key])=>key===settingsTab) || tabs[0];
     return `<div class="settings-heading"><h1>Settings</h1><p>${esc(workspace.name)} · ${esc(roleLabel(workspace.role))}</p></div>
       <nav class="settings-tabs" aria-label="Settings sections">${tabs.map(([key,label])=>`<button type="button" class="settings-tab" data-team-settings-tab="${key}" ${key===current[0]?'aria-current="page"':''}>${label}</button>`).join('')}</nav>
@@ -740,23 +850,29 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     if(menu.hidden) choose();
     else menu.querySelector('button')?.focus();
   };
-  sidebar.onclick = event => {
-    if(event.target.closest('[data-team-action="collection"]')) return createCollection();
-    const target = event.target.closest('[data-team-view]');
-    if(!target) return;
-    const folderId=target.dataset.teamToggle;
+  function navigateWorkspace(destination,folderId) {
     if(folderId&&!get('.app-frame').classList.contains('sidebar-compact')){
-      if(view===target.dataset.teamView&&expandedFolders.has(folderId))expandedFolders.delete(folderId);
+      if(view===destination&&expandedFolders.has(folderId))expandedFolders.delete(folderId);
       else expandedFolders.add(folderId);
     }
-    if (view!==target.dataset.teamView) selected = new Set();
-    view = target.dataset.teamView;
+    if (view!==destination) selected = new Set();
+    view = destination;
     visibleLimit = 48;
     render();
     get('main').scrollTo({top:0});
+  }
+  sidebar.onclick = event => {
+    if(event.target.closest('[data-team-action="collection"]')) return createCollection();
+    const target = event.target.closest('[data-team-view]');
+    if(target) navigateWorkspace(target.dataset.teamView,target.dataset.teamToggle);
   };
   const actions = {
     'add-folder':addFolder,
+    'refresh-folders':refreshFolders,
+    'view-folder':button=>navigateWorkspace(`folder:${button.dataset.teamFolder}`),
+    'rename-item':renameOrganizationItem,
+    'delete-item':deleteOrganizationItem,
+    backup:downloadBackup,
     rename:renameWorkspace,
     archive:archiveWorkspace,
     invite:() => memberForm(),
