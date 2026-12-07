@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import http from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -6,14 +7,21 @@ import {resolve,extname,sep} from 'node:path';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {FOLDER_MIME,FILE_FIELDS,fileId,indexFolder} from './drive.js';
+import {workspaceService} from './workspaces.js';
 import {openLibraryStore} from './storage.js';
-import {hostedConfigured,hostedLibraryStore,hostedSessions} from './hosted-storage.js';
+import {hostedConfigured as redisConfigured,hostedLibraryStore,hostedSessions} from './hosted-storage.js';
+import {neonStorage} from './neon-storage.js';
 
 const root=resolve(fileURLToPath(new URL('../public/',import.meta.url)));
-const sessions=hostedConfigured()?hostedSessions():new Map();
+const previewUrl=process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF==='team-workspace'
+  ? process.env.TADA_PREVIEW_DATABASE_URL : null;
+const previewStorage=previewUrl?neonStorage(previewUrl,process.env.SESSION_ENCRYPTION_KEY):null;
+const hostedConfigured=()=>Boolean(previewStorage)||redisConfigured();
+const sessions=previewStorage?.sessions||(redisConfigured()?hostedSessions():new Map());
 let libraryStore;
 const storage=()=>{
   if(process.env.VERCEL&&!hostedConfigured())throw Object.assign(new Error('Configure the TADA database first.'),{status:503});
+  if(previewStorage) return previewStorage.library;
   return libraryStore||(libraryStore=hostedConfigured()?hostedLibraryStore():openLibraryStore(process.env.LIBRARY_DB_PATH||resolve('.local/tada.sqlite')));
 };
 const port=Number(process.env.PORT||4180);
@@ -36,8 +44,108 @@ function go(res,path){res.writeHead(303,{Location:path});res.end()}
 async function body(req,maxBytes=16384){let text='';for await(const part of req){text+=part;if(Buffer.byteLength(text)>maxBytes)throw new Error('Request too large.')}return JSON.parse(text||'{}')}
 async function tokenRequest(params){const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams(params),signal:AbortSignal.timeout(20000)});if(!response.ok)throw new Error('Google sign-in expired or could not be completed. Connect again.');return response.json()}
 async function access(s){if(!s?.tokens)throw Object.assign(new Error('Connect Google Drive first.'),{status:401});if(s.tokens.expires<Date.now()+60000){if(!s.tokens.refresh_token)throw Object.assign(new Error('Reconnect Google Drive to continue.'),{status:401});const next=await tokenRequest({client_id:process.env.GOOGLE_CLIENT_ID,client_secret:process.env.GOOGLE_CLIENT_SECRET,grant_type:'refresh_token',refresh_token:s.tokens.refresh_token});s.tokens={...s.tokens,...next,expires:Date.now()+next.expires_in*1000};await saveSession(s)}return s.tokens.access_token}
-async function google(s,path,params={}){const url=new URL(`https://www.googleapis.com/drive/v3/${path}`);url.search=new URLSearchParams(params);const response=await fetch(url,{headers:{Authorization:`Bearer ${await access(s)}`},signal:AbortSignal.timeout(30000)});if(!response.ok){const status=response.status;throw Object.assign(new Error(status===403?'Google Drive denied access. Check folder permissions and download restrictions.':status===404?'That folder or photo is unavailable. Check the link and your Google account.':'Google Drive request failed. Please try again.'),{status:status===401?401:status===404?404:502})}return response.json()}
-const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'};
+async function google(s,path,params={},signal){const url=new URL(`https://www.googleapis.com/drive/v3/${path}`);url.search=new URLSearchParams(params);const timeout=AbortSignal.timeout(30000);const response=await fetch(url,{headers:{Authorization:`Bearer ${await access(s)}`},signal:signal?AbortSignal.any([signal,timeout]):timeout});if(!response.ok){const status=response.status;throw Object.assign(new Error(status===403?'Google Drive denied access. Check folder permissions and download restrictions.':status===404?'That folder or photo is unavailable. Check the link and your Google account.':'Google Drive request failed. Please try again.'),{status:[401,403,404].includes(status)?status:502})}return response.json()}
+async function streamWorkspace(res,load) {
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  function send(message) {
+    if (controller.signal.aborted) return;
+    if (!res.headersSent) res.writeHead(200, {
+      'Content-Type':'application/x-ndjson; charset=utf-8',
+      'Cache-Control':'private, no-store, no-transform'
+    });
+    res.write(JSON.stringify(message) + '\n');
+  }
+  try {
+    const workspace = await load(controller.signal,photos => send({type:'preview',photos}));
+    if (controller.signal.aborted) return;
+    send({type:'complete',workspace});
+    res.end();
+  } catch(error) {
+    if (controller.signal.aborted) return;
+    if (!res.headersSent) throw error;
+    send({type:'error',message:error.message || 'Unable to load this workspace.'});
+    res.end();
+  }
+}
+
+const inlinePhotoTypes=new Set(['image/jpeg','image/png','image/webp','image/gif','image/avif']);
+const maxInlinePhoto=4_000_000;
+const maxResizeSource=25_000_000;
+
+async function resizePreview(response){
+  const reader=response.body.getReader();
+  const chunks=[];
+  let size=0;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>maxResizeSource){
+        await reader.cancel();
+        return;
+      }
+      chunks.push(value);
+    }
+    const thumbnail=await sharp(Buffer.concat(chunks,size),{limitInputPixels:60_000_000})
+      .rotate().resize({width:900,height:900,fit:'inside',withoutEnlargement:true}).jpeg({quality:76}).toBuffer();
+    return new Response(thumbnail,{headers:{'Content-Type':'image/jpeg'}});
+  }catch{
+    return undefined;
+  }finally{
+    reader.releaseLock();
+  }
+}
+
+function noThumbnail(res,reason){
+  res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'private, no-store'});
+  res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#eeedf2"/><text x="200" y="150" text-anchor="middle" fill="#85808c" font-family="sans-serif" font-size="14">Preview unavailable</text><text x="200" y="174" text-anchor="middle" fill="#85808c" font-family="sans-serif" font-size="12">${reason}</text></svg>`);
+}
+
+async function sendPhoto(s,res,id,kind,file){
+  const original=`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true`;
+  const load=async target => fetch(target,{headers:{Authorization:`Bearer ${await access(s)}`},signal:AbortSignal.timeout(120000)});
+  const imageType=response=>response.headers.get('content-type')?.split(';')[0].toLowerCase();
+  let stream;
+  if(kind==='thumbnail'){
+    if(file.thumbnailLink){
+      const thumb=new URL(file.thumbnailLink);
+      if(thumb.protocol==='https:'&&/(^|\.)(googleusercontent\.com|googleapis\.com|google\.com)$/.test(thumb.hostname)){
+        stream=await load(thumb.href);
+        if(!stream.ok||!stream.body||!inlinePhotoTypes.has(imageType(stream))){
+          await stream.body?.cancel();
+          stream=undefined;
+        }
+      }
+    }
+    const size=Number(file.size);
+    if(!stream&&file.capabilities?.canDownload===true&&inlinePhotoTypes.has(file.mimeType)&&size>0&&size<=maxResizeSource){
+      stream=await load(original);
+      if(!stream.ok||!stream.body||!inlinePhotoTypes.has(imageType(stream))||Number(stream.headers.get('content-length'))>maxResizeSource){
+        await stream.body?.cancel();
+        stream=undefined;
+      }else if(size>maxInlinePhoto||Number(stream.headers.get('content-length'))>maxInlinePhoto){
+        stream=await resizePreview(stream);
+      }
+    }
+    if(!stream){
+      const reason=file.capabilities?.canDownload===false?'Drive restricts file access'
+        : !inlinePhotoTypes.has(file.mimeType)?'Use Google Drive for this format'
+        : size>maxResizeSource?'File exceeds the preview size limit'
+        : 'Drive did not return a usable preview';
+      return noThumbnail(res,reason);
+    }
+  }else{
+    if(file.capabilities?.canDownload===false)return json(res,403,{error:'The owner has disabled downloads for this photo.'});
+    stream=await load(original);
+    if(!stream.ok)throw new Error('The photo could not be loaded. Refresh the source and try again.');
+  }
+  res.setHeader('Content-Type',stream.headers.get('content-type')||'application/octet-stream');res.setHeader('Cache-Control','private, no-store');
+  if(kind==='download')res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g,'%27')}`);
+  res.writeHead(200);await pipeline(Readable.fromWeb(stream.body),res);
+}
+const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.woff2':'font/woff2'};
 
 export async function handler(req,res){
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('X-Frame-Options','DENY');
@@ -58,7 +166,7 @@ export async function handler(req,res){
       if(path==='/api/library'&&req.method==='POST'){const input=await body(req,8*1024*1024);return json(res,200,await storage().write(s.accountId,input.revision,input.data))}
       return json(res,405,{error:'Method not allowed.'});
     }
-    if(path==='/api/drive/status')return json(res,200,{configured,storage:hostedConfigured()?'hosted':'local',connected:!!s?.tokens,email:s?.email||null,accountId:s?.accountId||null});
+    if(path==='/api/drive/status')return json(res,200,{configured,workspaceDemo:!configured&&process.env.VERCEL_ENV==='preview',storage:hostedConfigured()?'hosted':'local',connected:!!s?.tokens,email:s?.email||null,accountId:s?.accountId||null});
     if(path==='/auth/google') {
       if(!configured)return go(res,'/#settings/connections');
       const pending=await session(req,res,true);pending.oauth={state:random(),verifier:random(),expires:Date.now()+600000};
@@ -81,6 +189,37 @@ export async function handler(req,res){
       return go(res,'/#settings/connections');
     }
     if(path==='/api/drive/disconnect'&&req.method==='POST'){if(s){const id=req.headers.cookie?.match(/(?:^|;\s*)tada_session=([\w-]+)/)?.[1];await sessions.delete(id)}res.setHeader('Set-Cookie',`tada_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure?'; Secure':''}`);return json(res,200,{connected:false})}
+    if(path === '/api/workspaces' || path.startsWith('/api/workspaces/')) {
+      await access(s);
+      if(!s.accountId || !s.email) return json(res,401,{error:'Sign in to TADA first.'});
+      const service = workspaceService(storage(),s,(p,q) => google(s,p,q));
+      if(path === '/api/workspaces') {
+        if(req.method === 'GET') return json(res,200,await service.list());
+        if(req.method === 'POST') return json(res,201,await service.create(await body(req)));
+      }
+      const match = path.match(/^\/api\/workspaces\/([a-f0-9-]{36})(?:\/files\/([\w-]+)\/(thumbnail|download)|\/(backup))?$/);
+      if(!match) return json(res,404,{error:'Workspace unavailable.'});
+      const [,id,photoId,kind,backup] = match;
+      if (backup) {
+        if (req.method !== 'GET') return json(res,405,{error:'Method not allowed.'});
+        const data = await service.backup(id);
+        res.setHeader('Content-Disposition','attachment; filename="tada-workspace-backup.json"');
+        return json(res,200,data);
+      }
+      if(photoId && req.method === 'GET') {
+        const photo = await service.photo(id,photoId);
+        return await sendPhoto(s,res,photoId,kind,photo);
+      }
+      if(!photoId && req.method === 'GET') {
+        if (req.headers.accept?.includes('application/x-ndjson')) {
+          return await streamWorkspace(res,(signal,onPreview) =>
+            workspaceService(storage(),s,(p,q) => google(s,p,q,signal)).view(id,onPreview));
+        }
+        return json(res,200,await service.view(id));
+      }
+      if(!photoId && req.method === 'POST') return json(res,200,await service.change(id,await body(req)));
+      return json(res,405,{error:'Method not allowed.'});
+    }
     if(path.startsWith('/api/drive/')) {
       await access(s);
       if(path==='/api/drive/folders'&&req.method==='GET') {
@@ -97,16 +236,7 @@ export async function handler(req,res){
         const [,id,kind]=match;
         if(!s.files.has(id))return json(res,403,{error:'Refresh this source folder before opening its photos.'});
         const file=await google(s,`files/${id}`,{fields:FILE_FIELDS,supportsAllDrives:'true'});
-        let target=`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true`;
-        if(kind==='thumbnail') {
-          if(!file.thumbnailLink){res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'private, no-store'});return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#eeedf2"/><text x="200" y="150" text-anchor="middle" fill="#85808c" font-family="sans-serif" font-size="14">Preview unavailable</text></svg>')}
-          const thumb=new URL(file.thumbnailLink);if(thumb.protocol!=='https:'||!/(^|\.)(googleusercontent\.com|googleapis\.com|google\.com)$/.test(thumb.hostname))throw new Error('Invalid preview URL.');target=thumb.href;
-        }else if(file.capabilities?.canDownload===false)return json(res,403,{error:'The owner has disabled downloads for this photo.'});
-        const stream=await fetch(target,{headers:{Authorization:`Bearer ${await access(s)}`},signal:AbortSignal.timeout(120000)});
-        if(!stream.ok)throw new Error('The photo could not be loaded. Refresh the source and try again.');
-        res.setHeader('Content-Type',stream.headers.get('content-type')||'application/octet-stream');res.setHeader('Cache-Control','private, no-store');
-        if(kind==='download')res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g,'%27')}`);
-        res.writeHead(200);await pipeline(Readable.fromWeb(stream.body),res);return;
+        return await sendPhoto(s,res,id,kind,file);
       }
       return json(res,404,{error:'Unknown Drive endpoint.'});
     }
