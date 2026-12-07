@@ -76,11 +76,11 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 #start-workspace-demo{margin-bottom:16px}
 .team-demo-note{margin:0 0 16px;padding:9px 12px;background:var(--sidebar);border:1px solid var(--line);border-radius:6px;color:var(--ink)}
 #workspace-menu-root{position:relative;min-width:0}
-#workspace-menu{top:calc(100% - 18px);left:0;right:0;min-width:0;max-height:min(55vh,420px);overflow:auto}
+#workspace-menu{display:grid;gap:6px;top:calc(100% - 18px);left:0;right:0;min-width:0;max-height:min(55vh,420px);overflow:auto}
 #workspace-menu button{gap:8px;overflow-wrap:anywhere}
 #workspace-menu small{display:block;margin-top:2px;color:var(--muted);font-size:11px}
 #workspace-menu button[aria-current=true]{background:#f0eaf8;color:#655079}
-#workspace-menu .workspace-menu-create{border-top:1px solid var(--line);margin-top:4px;font-weight:650}
+#workspace-menu .workspace-menu-create{border-top:1px solid var(--line);font-weight:650}
 #team-name:focus,#team-rename:focus,#team-member-email:focus{outline:none;box-shadow:none;caret-color:var(--ink)}
 .team-collection-menu{margin-top:10px}
 .team-collection-menu>summary{width:fit-content;cursor:pointer}
@@ -163,3 +163,12 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 .team-photo-open:focus-visible{outline-offset:-4px}
 .photo-frame:focus-within .preview-hint,.photo-frame:focus-within .photo-check{opacity:1}
 @media(hover:none){.photo-frame .preview-hint,.photo-frame .photo-check{opacity:1}}
+
+#workspace-icon{display:grid;place-items:center;width:32px;height:32px;flex:none;padding:0}
+.sidebar-compact .sidebar .library-label{margin-bottom:10px}
+.sidebar-compact .sidebar .library-label + .nav-item{margin-bottom:0}
+.sidebar-compact .sidebar .library-label + .nav-item + .folder-label{margin-top:10px}
+.density-controls button.active{color:#4f3e68;box-shadow:inset 0 0 0 1px #cabddd}
+.density-controls button:hover,.density-controls button:focus-visible{background:#e3d8f0;color:#453257;filter:none}
+#library-page .page-heading:has(#page-description[hidden]){margin-bottom:18px}
+#library-page .page-heading:has(#page-description[hidden]) ~ .library-section{margin-top:18px}

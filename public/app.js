@@ -47,7 +47,7 @@ function renderNav(){
  $('#collection-strip').hidden=!!activeCollection||!!activeFolder||!collections.length;
  const title=collection()?.name||sourceViews().find(s=>s.id===activeFolder)?.name||'All photos';$('#breadcrumb').textContent=title;$('#library-title').textContent=title;
  $('#page-title').innerHTML=activeCollection?`${esc(title)}<span>.</span>`:activeFolder?`${esc(title)}<span>.</span>`:'All photos';
- $('#page-description').textContent=activeCollection?'A little curation goes a long way. Shape your next story here.':activeFolder?'A photographer’s perspective, all in one place.':'Every perspective, together in one place.';
+ $('#page-description').hidden=!activeCollection;
  $('#collection-settings').hidden=!activeCollection;
  ['#new-collection-side'].forEach(s=>$(s).hidden=!live||!!activeCollection);
 }

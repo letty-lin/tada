@@ -5,10 +5,10 @@
  <div class="sidebar-header">
  <a class="brand" href="#" aria-label="TADA home"><span class="brand-icon" data-icon="aperture" data-icon-size="32"></span><span><b>TADA</b></span></a>
  <button type="button" id="sidebar-toggle" aria-expanded="true" aria-controls="app-sidebar" aria-label="Collapse sidebar" title="Collapse sidebar"><span data-icon="sidebar"></span></button></div>
- <div id="workspace-menu-root"><button class="workspace" id="workspace-switcher" type="button" aria-label="Switch workspace: Personal library" aria-expanded="false" aria-controls="workspace-menu" hidden><span class="workspace-avatar" id="workspace-initial">P</span><span class="workspace-label"><strong id="workspace-title">Personal library</strong><small id="workspace-subtitle">Only you</small></span><span class="workspace-arrow" data-icon="chevron-down"></span></button><div id="workspace-menu" class="dropdown-menu" role="group" aria-label="Switch workspace" hidden></div></div>
+ <div id="workspace-menu-root"><button class="workspace" id="workspace-switcher" type="button" aria-label="Switch workspace: Personal library" aria-expanded="false" aria-controls="workspace-menu" hidden><span class="workspace-avatar" id="workspace-icon" aria-hidden="true"></span><span class="workspace-label"><strong id="workspace-title">Personal library</strong><small id="workspace-subtitle">Only you</small></span><span class="workspace-arrow" data-icon="chevron-down"></span></button><div id="workspace-menu" class="dropdown-menu" role="group" aria-label="Switch workspace" hidden></div></div>
  <p id="workspace-opening" class="workspace-opening" role="status" hidden></p>
  <div class="sidebar-scroll">
- <div class="section-label">LIBRARY</div>
+ <div class="section-label library-label">LIBRARY</div>
  <button class="nav-item active" id="all-photos" aria-label="All photos" title="All photos"><span data-icon="grid"></span><span class="nav-text">All photos</span><b id="total-count">0</b></button>
  <div class="section-label folder-label">SOURCE FOLDERS <span id="source-count">0</span></div><div id="folders"></div>
  <div class="section-label collection-label">POST COLLECTIONS<button id="new-collection-side" aria-label="Create collection"><span data-icon="plus"></span></button></div><div id="collections-nav"></div>
@@ -19,7 +19,7 @@
 <div class="main-shell"><header class="topbar"><span>Workspace <span class="breadcrumb">/</span> <b id="breadcrumb">All photos</b></span><div class="topbar-right"><button id="save-status" class="save-status" aria-live="polite" hidden></button><button id="mode-switch" class="prototype-badge">SIGN IN</button><span class="team-context" id="team-context" hidden>Personal library</span><span class="avatar" hidden></span></div></header>
 <main>
  <div id="library-page">
- <section class="page-heading"><div><div class="eyebrow">YOUR CREATIVE LIBRARY</div><h1 id="page-title">All photos</h1><p id="page-description">Every perspective, together in one place.</p></div></section>
+ <section class="page-heading"><div><div class="eyebrow">YOUR CREATIVE LIBRARY</div><h1 id="page-title">All photos</h1><p id="page-description" hidden>A little curation goes a long way. Shape your next story here.</p></div></section>
  <section class="collection-strip" id="collection-strip"><div class="strip-heading"><h2>Made for your next post</h2><span>Your collections, ready to curate</span></div><div id="collection-cards"></div></section>
  <section class="library-section"><div class="library-heading"><div><h2 id="library-title">All photos</h2><span class="photo-result-count" id="result-count" role="status"></span></div><div class="library-actions"><button class="text-button" id="collection-settings" hidden><span data-icon="settings"></span> Collection settings</button><span class="live-dot"></span><span>Google Drive</span></div></div>
  <div id="personal-photo-controls"></div>

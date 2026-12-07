@@ -260,7 +260,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     chooser.title=chooserLabel;
     selectionBar.hidden = true;
     get('#workspace-subtitle').textContent = active ? roleLabel(current.role) : 'Only you';
-    get('#workspace-initial').textContent = active ? current.name.slice(0,1).toUpperCase() : 'P';
+    get('#workspace-icon').innerHTML = icon(active ? 'people' : 'person',20);
     settingsButton.disabled = Boolean(pendingWorkspace);
     if(!active) return false;
 
@@ -278,7 +278,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     const title = view === 'settings' ? 'Settings' : source?.name || collection?.name || 'All photos';
     get('#breadcrumb').textContent = `${workspace.name} / ${title}`;
 
-    sidebar.innerHTML = `<div class="section-label">LIBRARY</div>
+    sidebar.innerHTML = `<div class="section-label library-label">LIBRARY</div>
       ${navButton('photos','All photos','grid',workspace.photos.length)}
       <div class="section-label folder-label">SOURCE FOLDERS <span>${workspace.sources.length + (isAdmin() ? workspace.unavailableSources.length : 0)}</span></div>
       ${getFolderTree(workspace.sources,expandedFolders).map(item => navButton('folder:'+item.id,item.name,'folder',item.ids.length,item)).join('')}
@@ -306,7 +306,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
 
   function renderPendingWorkspace(pending) {
     get('#breadcrumb').textContent = `${pending.name} / All photos`;
-    sidebar.innerHTML = `<div class="section-label">LIBRARY</div><div class="nav-item active" aria-current="page">${icon('grid')} All photos</div>`;
+    sidebar.innerHTML = `<div class="section-label library-label">LIBRARY</div><div class="nav-item active" aria-current="page">${icon('grid')} All photos</div>`;
     settingsButton.classList.remove('active');
     section.innerHTML = pageHeading(pending,'All photos') + galleryMarkup('All photos');
     const pendingControls = controls.element.cloneNode(true);
