@@ -3,6 +3,7 @@ import {icon,hydrateIcons} from './icons.js';
 import {createPhotoControls} from './photo-controls.js';
 import {downloadPhotos} from './downloads.js';
 import {openCollectionDialog} from './collection-dialog.js';
+import {driveConnectionCard,sourceFolderRow} from './settings-ui.js';
 
 export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
@@ -23,6 +24,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   let opening = 0;
   let refreshing = 0;
   let view = 'photos';
+  let settingsTab = 'connections';
   let visibleLimit = 48;
   let search = '';
   const activeTags = new Set();
@@ -86,6 +88,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
       pendingWorkspace = null;
       workspace = next;
       view = 'photos';
+      settingsTab = 'connections';
       visibleLimit = 48;
       search = '';
       activeTags.clear();
@@ -289,8 +292,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     const searchInputFocused = document.activeElement === controls.search.input;
     const unavailable=workspace.unavailableSources;
     const hiddenCount=Array.isArray(unavailable) ? unavailable.length : unavailable;
-    section.innerHTML = `${isDemo() ? '<p class="team-demo-note">Demo · Sample data. Changes reset when you reload the page.</p>' : ''}${pageHeading(workspace,title)}
-      ${isSettings ? settingsMarkup() : galleryMarkup(title,hiddenCount)}`;
+    section.innerHTML = `${isDemo() ? '<p class="team-demo-note">Demo · Sample data. Changes reset when you reload the page.</p>' : ''}${isSettings ? settingsMarkup() : pageHeading(workspace,title) + galleryMarkup(title,hiddenCount)}`;
     if (!isSettings) {
       get('#team-photo-controls').append(controls.element);
       const tags = workspaceTags();
@@ -482,29 +484,42 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
       }));
   }
 
-  function settingsMarkup() {
-    const sources = workspace.sources.map(source => `<div class="team-row"><div><strong>${esc(source.name)}</strong><small>${source.recursive ? 'Includes subfolders' : 'This folder only'}</small></div>
-      ${isAdmin() ? `<button type="button" class="filter-button" data-team-remove-source="${esc(source.id)}">Remove</button>` : ''}</div>`).join('');
-    const unavailable = isAdmin() ? workspace.unavailableSources.map(id => `<div class="team-row"><span>Drive folder unavailable to your account</span>
-      <button type="button" class="filter-button" data-team-remove-source="${esc(id)}">Remove</button></div>`).join('') : '';
-    const members = !isAdmin() ? '' : `<section class="storage-card team-settings-card"><div>
-      <h2>Members & roles</h2><p class="settings-note">Roles control access to this TADA workspace. Share each folder with members in Google Drive so they can see its photos.</p>
+  function workspaceConnections() {
+    const card=driveConnectionCard({esc,title:'Shared workspace folders',description:'Members use their own Google Drive access.',
+      actions:isAdmin()?`<button type="button" class="primary" data-team-action="add-folder">${icon('plus',17)} Add folder</button>`:''
+    });
+    const removeButton=id=>isAdmin()?`<button type="button" class="delete-setting" data-team-remove-source="${esc(id)}">${icon('trash',14)} Remove</button>`:'';
+    const available=workspace.sources.map(source=>sourceFolderRow({esc,name:source.name,count:source.ids.length,
+      description:source.recursive?'Includes subfolders':'This folder only',actions:removeButton(source.id)
+    }));
+    const unavailable=isAdmin()?workspace.unavailableSources.map(id=>sourceFolderRow({esc,
+      name:'Drive folder unavailable to your account',actions:removeButton(id)
+    })):[];
+    return `<div class="source-intro"><h2>Google Drive</h2><span class="source-demo-badge">READ ONLY</span></div>
+      ${card}${[...available,...unavailable].join('')}`;
+  }
+
+  function workspaceGeneral() {
+    return `<h2>General</h2><div class="team-row"><div><small>Workspace name</small><strong>${esc(workspace.name)}</strong></div>
+      <button type="button" class="filter-button" data-team-action="rename">Rename</button></div>
+      <button type="button" class="filter-button" data-team-action="archive">Archive workspace</button>`;
+  }
+
+  function workspaceMembers() {
+    return `<h2>Members &amp; roles</h2><p class="settings-note">Roles control access to this TADA workspace. Share each folder with members in Google Drive so they can see its photos.</p>
       <div class="team-row"><span>${esc(workspace.ownerEmail)}</span><strong>Administrator</strong></div>
-      ${workspace.members.map(member => `<div class="team-row"><span>${esc(member.email)}<small>${esc(roleLabel(member.role))}</small></span>
+      ${workspace.members.map(member=>`<div class="team-row"><span>${esc(member.email)}<small>${esc(roleLabel(member.role))}</small></span>
         <button type="button" class="filter-button" data-team-member="${esc(member.email)}">Edit access</button></div>`).join('')}
-      <button type="button" class="primary" data-team-action="invite">Invite member</button>
-      </div></section>`;
-    return `<section class="settings-content">
-      ${isAdmin() ? `<section class="storage-card team-settings-card"><div>
-        <h2>General</h2>
-        <div class="team-row"><div><small>Workspace name</small><strong>${esc(workspace.name)}</strong></div>
-          <button type="button" class="filter-button" data-team-action="rename">Rename</button></div>
-        <button type="button" class="filter-button" data-team-action="archive">Archive workspace</button>
-      </div></section>` : ''}
-      <section class="storage-card team-settings-card"><div><h2>Folder connections</h2><p class="settings-note">Google Drive · Read only</p>
-      ${sources}${unavailable}
-      ${isAdmin() ? '<button type="button" class="primary" data-team-action="add-folder">Add folder</button>' : ''}
-      </div></section>${members}</section>`;
+      <button type="button" class="primary" data-team-action="invite">Invite member</button>`;
+  }
+
+  function settingsMarkup() {
+    const tabs=[['connections','Folder connections',workspaceConnections]];
+    if(isAdmin()) tabs.push(['general','General',workspaceGeneral],['members','Members & roles',workspaceMembers]);
+    const current=tabs.find(([key])=>key===settingsTab) || tabs[0];
+    return `<div class="settings-heading"><h1>Settings</h1><p>${esc(workspace.name)} · ${esc(roleLabel(workspace.role))}</p></div>
+      <nav class="settings-tabs" aria-label="Settings sections">${tabs.map(([key,label])=>`<button type="button" class="settings-tab" data-team-settings-tab="${key}" ${key===current[0]?'aria-current="page"':''}>${label}</button>`).join('')}</nav>
+      <section class="settings-content">${current[2]()}</section>`;
   }
 
   function renameWorkspace() {
@@ -750,7 +765,13 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   section.onclick = event => {
     const button = event.target.closest('button');
     if(!button || button.disabled) return;
-    const {teamAction,teamPhoto,teamMember,teamRemoveSource} = button.dataset;
+    const {teamAction,teamPhoto,teamMember,teamRemoveSource,teamSettingsTab} = button.dataset;
+    if(teamSettingsTab && teamSettingsTab!==settingsTab) {
+      settingsTab=teamSettingsTab;
+      render();
+      section.querySelector('.settings-tab[aria-current="page"]')?.focus({preventScroll:true});
+      return;
+    }
     if(teamAction) actions[teamAction]?.(button);
     if(teamPhoto) openPhoto(teamPhoto);
     if(teamMember) memberForm(teamMember);
@@ -788,6 +809,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
 
   return {render,openDemo,showSwitcher:() => {chooser.hidden = false;refreshTeams();},settings:() => {
     if(!workspace) return false;
+    if(view!=='settings') settingsTab='connections';
     view = 'settings';
     render();
     return true;
