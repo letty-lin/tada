@@ -2,6 +2,7 @@ import {getSourceViews,getFolderTree,normalizeTags,sortGalleryPhotos} from './li
 import {icon,hydrateIcons} from './icons.js';
 import {createPhotoControls} from './photo-controls.js';
 import {downloadPhotos} from './downloads.js';
+import {openCollectionDialog} from './collection-dialog.js';
 
 export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,modal,closeModal,toast,renderPersonal}) {
   const get = selector => document.querySelector(selector);
@@ -15,7 +16,10 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   let downloading = false;
   let workspace = null;
   let pendingWorkspace = null;
-  let teams = [];
+  let teams;
+  let teamsLoadedAt = 0;
+  let teamsRequest;
+  let teamsError = false;
   let opening = 0;
   let refreshing = 0;
   let view = 'photos';
@@ -129,34 +133,57 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     if(restoreFocus) chooser.focus();
   }
 
-  async function choose() {
-    if(!menu.hidden) return closeMenu(true);
-    chooser.disabled = true;
-    try {
-      teams = await apiWorkspace();
-      const selectedId = (pendingWorkspace || workspace)?.id;
-      const option = (id,label,subtitle,selected) =>
-        `<button type="button" data-destination="${esc(id)}" ${selected ? 'aria-current="true"' : ''}>
-          <span><strong>${esc(label)}</strong><small>${esc(subtitle)}</small></span>${selected ? icon('check') : ''}
-        </button>`;
-      menu.innerHTML = option('personal','Personal library','Only you',!selectedId) +
-        teams.filter(team => !team.archived).map(team => option(team.id,team.name,roleLabel(team.role),selectedId === team.id)).join('') +
-        '<button type="button" class="workspace-menu-create" data-destination="create">Create team workspace</button>' +
-        teams.filter(team => team.archived).map(team => option('restore:'+team.id,team.name,'Archived · Restore workspace',false)).join('');
-      menu.hidden = false;
-      chooser.setAttribute('aria-expanded','true');
-      menu.querySelector('button').focus();
-    } catch(error) {
-      toast(error.message);
-    } finally {
-      chooser.disabled = false;
+  function renderWorkspaceMenu(focusFirst = false) {
+    const current = pendingWorkspace || workspace;
+    const options = teams || (current ? [current] : []);
+    const focused = menu.contains(document.activeElement) ? document.activeElement.dataset.destination : undefined;
+    const option = (id,label,subtitle,selected) =>
+      `<button type="button" data-destination="${esc(id)}" ${selected ? 'aria-current="true"' : ''}>
+        <span><strong>${esc(label)}</strong><small>${esc(subtitle)}</small></span>${selected ? icon('check') : ''}
+      </button>`;
+    menu.innerHTML = option('personal','Personal library','Only you',!current) +
+      options.filter(team => !team.archived).map(team => option(team.id,team.name,roleLabel(team.role),current?.id === team.id)).join('') +
+      (teamsError ? '<button type="button" data-destination="retry">Try loading workspaces again</button>' :
+        teams ? '' : '<div class="workspace-menu-status" role="status">Loading workspaces…</div>') +
+      '<button type="button" class="workspace-menu-create" data-destination="create">Create team workspace</button>' +
+      options.filter(team => team.archived).map(team => option('restore:'+team.id,team.name,'Archived · Restore workspace',false)).join('');
+    const buttons = [...menu.querySelectorAll('button')];
+    if(focusFirst || focused) {
+      (buttons.find(button=>button.dataset.destination===focused) || buttons[0]).focus({preventScroll:true});
     }
+  }
+
+  function refreshTeams(force = false) {
+    if (teamsRequest && !force) return;
+    teamsError = false;
+    const request = apiWorkspace().then(result => {
+      if (request !== teamsRequest) return;
+      teams = result;
+      teamsLoadedAt = Date.now();
+    }, () => {
+      if (request === teamsRequest) teamsError = true;
+    }).finally(() => {
+      if (request !== teamsRequest) return;
+      teamsRequest = null;
+      if (!menu.hidden) renderWorkspaceMenu();
+    });
+    teamsRequest = request;
+  }
+
+  function choose() {
+    if(!menu.hidden) return closeMenu(true);
+    if (!teams || teamsError || Date.now()-teamsLoadedAt>30_000) refreshTeams();
+    menu.hidden = false;
+    chooser.setAttribute('aria-expanded','true');
+    renderWorkspaceMenu(true);
   }
 
   menu.onclick = async event => {
     const destination = event.target.closest('[data-destination]')?.dataset.destination;
     if(!destination) return;
+    if (destination==='retry') {refreshTeams();renderWorkspaceMenu();return;}
     closeMenu(true);
+    if (destination===((pendingWorkspace || workspace)?.id || 'personal')) return;
     if(destination === 'create') return create();
     if(destination === 'personal') {
       opening++;
@@ -168,7 +195,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
       return;
     }
     if(destination.startsWith('restore:')) return restoreWorkspace(destination.slice('restore:'.length));
-    try {await openWorkspace(destination,teams.find(team => team.id === destination));}
+    try {await openWorkspace(destination,teams?.find(team => team.id === destination));}
     catch(error) {toast(error.message);}
   };
   menu.onkeydown = event => {
@@ -197,6 +224,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
       '<label class="field-label" for="team-name">Workspace name</label><input class="modal-input" id="team-name" autocomplete="off" maxlength="80" required autofocus>',
       'Create workspace',modalTask(async () => {
         const result = await apiWorkspace('',{name:get('#team-name').value});
+        refreshTeams(true);
         if (!await openWorkspace(result.id)) return;
         view = 'settings';
         closeModal();
@@ -484,6 +512,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
       `<label class="field-label" for="team-rename">Workspace name</label><input class="modal-input" id="team-rename" autocomplete="off" maxlength="80" required autofocus value="${esc(workspace.name)}">`,
       'Save name',modalTask(async () => {
         await change({action:'rename-workspace',name:get('#team-rename').value});
+        refreshTeams(true);
         closeModal();
       }));
   }
@@ -493,6 +522,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     modal('Archive workspace',`Archiving ${name} hides it from members. Your Drive connections, tags and collections are saved so you can restore it from the workspace switcher.`,
       '', 'Archive workspace',modalTask(async () => {
         await apiWorkspace(id,{action:'archive-workspace'});
+        refreshTeams(true);
         closeModal();
         if(workspace?.id === id) {
           opening++;
@@ -508,6 +538,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     modal('Restore workspace','Members will regain access to the workspace when you restore it.',
       '', 'Restore workspace',modalTask(async () => {
         await apiWorkspace(id,{action:'restore-workspace'});
+        refreshTeams(true);
         if (!await openWorkspace(id)) return;
         view = 'settings';
         closeModal();
@@ -568,12 +599,12 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   }
 
   function createCollection() {
-    modal('Create a collection',destination(),
-      '<label class="field-label" for="team-collection-name">Collection name</label><input class="modal-input" id="team-collection-name" maxlength="80" required autofocus>',
-      'Create collection',modalTask(async () => {
-        await change({action:'create-collection',name:get('#team-collection-name').value});
-        closeModal();
-      }));
+    openCollectionDialog({
+      modal,description:destination(),inputId:'team-collection-name',maxLength:80,
+      collections:()=>workspace.collections,
+      create:name=>change({action:'create-collection',name}),
+      onCreated:closeModal
+    });
   }
 
   function openPhoto(id,keepSequence=false) {
@@ -688,7 +719,12 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   }
 
   chooser.onclick = choose;
-  chooser.onkeydown = event => {if(event.key === 'ArrowDown'){event.preventDefault();void choose();}};
+  chooser.onkeydown = event => {
+    if(event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    if(menu.hidden) choose();
+    else menu.querySelector('button')?.focus();
+  };
   sidebar.onclick = event => {
     if(event.target.closest('[data-team-action="collection"]')) return createCollection();
     const target = event.target.closest('[data-team-view]');
@@ -750,7 +786,7 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
     render();
   }
 
-  return {render,openDemo,showSwitcher:() => {chooser.hidden = false;},settings:() => {
+  return {render,openDemo,showSwitcher:() => {chooser.hidden = false;refreshTeams();},settings:() => {
     if(!workspace) return false;
     view = 'settings';
     render();

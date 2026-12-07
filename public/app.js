@@ -1,6 +1,7 @@
 import {createWorkspaceDemo} from './workspace-demo.js';
 import {createWorkspaceUI} from './workspaces.js';
 import {downloadPhotos} from './downloads.js';
+import {openCollectionDialog} from './collection-dialog.js';
 import {createPhotoControls} from './photo-controls.js';
 import {icon,hydrateIcons} from "./icons.js";
 import {mergePhotos,normalizeTags,getSourceViews,getFolderTree,sortGalleryPhotos} from "./library.js";
@@ -74,7 +75,20 @@ function modal(title,description,body,actionLabel,onSubmit,{danger=false,wide=fa
  const el=$('#modal');delete el.dataset.previewId;delete el.dataset.teamPreviewId;el.onkeydown=null;el.className=wide?'photo-modal':'';$('#modal-content').innerHTML=`<form id="modal-form"><div class="modal-head"><h2>${esc(title)}</h2><button type="button" id="close-modal" aria-label="Close dialog">${icon('close')}</button></div><p class="modal-description">${esc(description)}</p>${body}<p id="modal-error" class="inline-error" role="alert"></p>${actionLabel?`<div class="modal-actions"><button type="button" id="cancel-modal">Cancel</button><button type="submit" class="${danger?'danger':'primary'}">${esc(actionLabel)}</button></div>`:''}</form>`;
  $('#close-modal').onclick=closeModal;if($('#cancel-modal'))$('#cancel-modal').onclick=closeModal;$('#modal-form').onsubmit=e=>{e.preventDefault();onSubmit?.()};hydrateIcons(el);el.showModal();
 }
-function newCollection(addSelection=false){const ids=addSelection?[...selected]:[];modal('Create a collection',ids.length?`Start a new story with ${ids.length} selected photos.`:'Gather photos for a post, campaign, or a little inspiration.',`<label class="field-label" for="collection-name">Collection name</label><input class="modal-input" id="collection-name" placeholder="e.g. November moments" maxlength="60" required autofocus>`, 'Create collection',()=>{const name=$('#collection-name').value.trim();if(!name){$('#modal-error').textContent='Enter a collection name.';return}if(collections.some(c=>c.name.toLowerCase()===name.toLowerCase())){$('#modal-error').textContent='A collection with this name already exists.';return}const c={id:crypto.randomUUID(),name,color:['#a4b28f','#c6ad91','#9bb8bb'][collections.length%3],ids};collections.push(c);save();closeModal();render();toast(`“${name}” created${ids.length?` with ${ids.length} photos`:''}.`)})}
+function newCollection(addSelection=false){
+ const ids=addSelection?[...selected]:[];
+ openCollectionDialog({
+  modal,description:ids.length?`Start a new story with ${ids.length} selected photos.`:'Gather photos for a post, campaign, or a little inspiration.',
+  inputId:'collection-name',maxLength:60,collections:()=>collections,
+  create:name=>{
+   collections.push({id:crypto.randomUUID(),name,color:['#a4b28f','#c6ad91','#9bb8bb'][collections.length%3],ids});
+   save();
+  },
+  onCreated:name=>{
+   closeModal();render();toast(`“${name}” created${ids.length?` with ${ids.length} photos`:''}.`);
+  }
+ });
+}
 function bulkTags(){modal('A few words go a long way.',`Add tags to ${selected.size} selected photos. Existing tags will be kept.`,`<label class="field-label" for="tags-input">Tags, separated by commas</label><input class="modal-input" id="tags-input" placeholder="e.g. Campaign, November, Favorites" maxlength="250" required autofocus><div class="suggested-tags">${allTags().map(t=>`<button type="button" data-suggest="${esc(t)}">+ ${esc(t)}</button>`).join('')}</div>`,'Add tags',()=>{const tags=normalizeTags($('#tags-input').value.split(','));if(!tags.length){$('#modal-error').textContent='Enter at least one tag.';return}photos.forEach(p=>{if(selected.has(p.id))tags.forEach(t=>{if(!p.tags.some(x=>x.toLowerCase()===t.toLowerCase()))p.tags.push(t)})});save();closeModal();render();toast(`Tags added to ${selected.size} photos.`)});document.querySelectorAll('[data-suggest]').forEach(b=>b.onclick=()=>{let input=$('#tags-input');const tags=input.value.split(',').map(t=>t.trim()).filter(Boolean);if(!tags.includes(b.dataset.suggest))tags.push(b.dataset.suggest);input.value=tags.join(', ');input.focus()})}
 function addToCollection(){modal('Give these moments a home.',`${selected.size} selected photos · A photo can belong to multiple collections.`,`<div class="choice-list">${collections.map(c=>`<label class="collection-choice"><input type="checkbox" name="collection" value="${esc(c.id)}"><span>${esc(c.name)}</span><small>${c.ids.length} photos</small></label>`).join('')}</div><button type="button" class="new-collection" id="create-from-selection" ${activeCollection?'hidden':''}>+ Create a new collection</button>`,'Add to collections',()=>{const choices=[...document.querySelectorAll('input[name="collection"]:checked')].map(e=>e.value);if(!choices.length){$('#modal-error').textContent='Choose a collection or create a new one.';return}collections.forEach(c=>{if(choices.includes(c.id))c.ids=[...new Set([...c.ids,...selected])]});save();closeModal();render();toast(`Photos added to ${choices.length} collection${choices.length>1?'s':''}.`)});$('#create-from-selection').onclick=()=>{closeModal();newCollection(true)}}
 let previewIds=[];
