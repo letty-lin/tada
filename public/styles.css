@@ -71,12 +71,9 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 
 #workspace-switcher{text-align:left;margin-bottom:26px;width:100%}
 #workspace-title{overflow-wrap:anywhere}
-.team-row small{font-size:12px;color:var(--muted)}
 .team-photo{width:100%;padding:0;border:0}
 
 
-.team-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
-.team-row small{display:block}
 .team-check{display:flex;align-items:center;gap:6px;margin-top:12px}
 .team-preview img{display:block;width:100%;max-height:45vh;object-fit:contain}
 .team-preview a{display:inline-block;margin:10px 0}
@@ -252,4 +249,15 @@ html,body{height:100%;overflow:hidden}body{height:100dvh;min-height:0;padding:16
 @media(max-width:760px){.settings-tabs{gap:0 17px}}
 
 .collection-label button,.sidebar-compact .collection-label button{border-radius:50%}
-.team-management-section{margin-top:28px}
+.workspace-settings{display:grid;gap:28px;container-type:inline-size}
+.workspace-settings-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;overflow-wrap:anywhere}
+.workspace-settings-detail{margin:6px 0 0;color:#716979}
+.workspace-member-list{list-style:none;margin:12px 0 0;padding:0}
+.workspace-member-list li{padding:12px 0}
+.workspace-member-list li+li{border-top:1px solid var(--line)}
+.workspace-member-list small{display:block;margin-top:3px;color:#716979;font-size:12px}
+.workspace-archive-button{color:#86394b}
+@container(max-width:400px){
+  .workspace-settings-row{grid-template-columns:minmax(0,1fr)}
+  .workspace-settings-row>button{justify-self:start;max-width:100%;white-space:normal}
+}

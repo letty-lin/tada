@@ -522,15 +522,31 @@ export function createWorkspaceUI({api,loadWorkspace,loadOriginal,isDemo,esc,mod
   }
 
   function workspaceManagement() {
-    return `<section aria-labelledby="team-workspace-name"><h2 id="team-workspace-name">Workspace name</h2>
-      <div class="team-row"><strong>${esc(workspace.name)}</strong><button type="button" class="filter-button" data-team-action="rename">Rename</button></div></section>
-      <section class="team-management-section" aria-labelledby="team-workspace-members"><h2 id="team-workspace-members">Members &amp; roles</h2>
-      <p class="settings-note">Share the source folders with members in Google Drive so they can see their photos.</p>
-      <div class="team-row"><span>${esc(workspace.ownerEmail)}</span><strong>Administrator</strong></div>
-      ${workspace.members.map(member=>`<div class="team-row"><span>${esc(member.email)}<small>${esc(roleLabel(member.role))}</small></span>
-        <button type="button" class="filter-button" data-team-member="${esc(member.email)}">Edit access</button></div>`).join('')}
-      <button type="button" class="primary" data-team-action="invite">Invite member</button></section>
-      <div class="team-management-section"><button type="button" class="filter-button delete-setting" data-team-action="archive">Archive workspace</button></div>`;
+    return `<div class="workspace-settings">
+      <section aria-labelledby="team-workspace-name">
+        <div class="workspace-settings-row">
+          <div><h2 id="team-workspace-name">Workspace name</h2><p class="workspace-settings-detail">${esc(workspace.name)}</p></div>
+          <button type="button" class="filter-button" data-team-action="rename">Rename</button>
+        </div>
+      </section>
+      <section aria-labelledby="team-workspace-members">
+        <div class="workspace-settings-row">
+          <div><h2 id="team-workspace-members">Members &amp; roles</h2><p class="workspace-settings-detail">Share the source folders with members in Google Drive so they can see their photos.</p></div>
+          <button type="button" class="primary" data-team-action="invite">Invite member</button>
+        </div>
+        <ul class="workspace-member-list" role="list">
+          <li class="workspace-settings-row"><div><strong>${esc(workspace.ownerEmail)}</strong><small>Administrator</small></div></li>
+          ${workspace.members.map(member=>`<li class="workspace-settings-row"><div><strong>${esc(member.email)}</strong><small>${esc(roleLabel(member.role))}</small></div>
+            <button type="button" class="filter-button" data-team-member="${esc(member.email)}">Edit access</button></li>`).join('')}
+        </ul>
+      </section>
+      <section aria-labelledby="team-workspace-status">
+        <div class="workspace-settings-row">
+          <div><h2 id="team-workspace-status">Workspace status</h2><p id="team-archive-description" class="workspace-settings-detail">Archiving hides this workspace from members. You can restore it from the workspace switcher.</p></div>
+          <button type="button" class="filter-button delete-setting workspace-archive-button" aria-describedby="team-archive-description" data-team-action="archive">Archive workspace</button>
+        </div>
+      </section>
+    </div>`;
   }
 
   function organizationRows(kind) {
